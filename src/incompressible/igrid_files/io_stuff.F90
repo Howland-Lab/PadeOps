@@ -6,20 +6,20 @@
        character(len=clen) :: tempname, fname
        integer :: ierr, idx 
 
-       write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",this%runID, "_u.",this%step
+       write(tempname,"(A7,A4,I2.2,A3,I0.6)") "RESTART", "_Run",this%runID, "_u.",this%step
        fname = this%OutputDir(:len_trim(this%OutputDir))//"/"//trim(tempname)
        call decomp_2d_write_one(1,this%u,fname, this%gpC)
 
-       write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",this%runID, "_v.",this%step
+       write(tempname,"(A7,A4,I2.2,A3,I0.6)") "RESTART", "_Run",this%runID, "_v.",this%step
        fname = this%OutputDir(:len_trim(this%OutputDir))//"/"//trim(tempname)
        call decomp_2d_write_one(1,this%v,fname, this%gpC)
 
-       write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",this%runID, "_w.",this%step
+       write(tempname,"(A7,A4,I2.2,A3,I0.6)") "RESTART", "_Run",this%runID, "_w.",this%step
        fname = this%OutputDir(:len_trim(this%OutputDir))//"/"//trim(tempname)
        call decomp_2d_write_one(1,this%w,fname, this%gpE)
 
        if (this%isStratified .or. this%initspinup) then
-           write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",this%runID, "_T.",this%step
+           write(tempname,"(A7,A4,I2.2,A3,I0.6)") "RESTART", "_Run",this%runID, "_T.",this%step
            fname = this%OutputDir(:len_trim(this%OutputDir))//"/"//trim(tempname)
            call decomp_2d_write_one(1,this%T,fname, this%gpC)
        end if 
@@ -30,8 +30,14 @@
            end do
        end if
 
+       ! (WXL 08132026) Save the wall model temporal filter state (no-op unless
+       ! the Bou-Zeid wall model is run with TemporalFilter = .TRUE.)
+       if (this%useSGS) then
+           call this%sgsmodel%dumpWallModelRestart(this%OutputDir, this%runID, this%step)
+       end if
+
        if (nrank == 0) then
-           write(tempname,"(A7,A4,I2.2,A6,I6.6)") "RESTART", "_Run",this%runID, "_info.",this%step
+           write(tempname,"(A7,A4,I2.2,A6,I0.6)") "RESTART", "_Run",this%runID, "_info.",this%step
            fname = this%OutputDir(:len_trim(this%OutputDir))//"/"//trim(tempname)
            OPEN(UNIT=10, FILE=trim(fname))
            write(10,"(100g15.5)") this%tsim
@@ -59,7 +65,7 @@
        character(len=4), intent(in) :: label
        type(decomp_info), intent(in), optional :: gp2use
 
-        write(tempname,"(A3,I2.2,A1,A4,A2,I6.6,A4)") "Run",this%runID, "_",label,"_t",this%step,".out"
+        write(tempname,"(A3,I2.2,A1,A4,A2,I0.6,A4)") "Run",this%runID, "_",label,"_t",this%step,".out"
         fname = this%OutputDir(:len_trim(this%OutputDir))//"/"//trim(tempname)
         if (present(gp2use)) then
            call decomp_2d_write_one(1,arr,fname,gp2use)
@@ -76,7 +82,7 @@
 
        
      if (nrank == 0) then
-           write(tempname,"(A3,I2.2,A1,A4,A2,I6.6,A4)") "Run",this%runID, "_","info","_t",this%step,".out"
+           write(tempname,"(A3,I2.2,A1,A4,A2,I0.6,A4)") "Run",this%runID, "_","info","_t",this%step,".out"
            fname = this%OutputDir(:len_trim(this%OutputDir))//"/"//trim(tempname)
            OPEN(UNIT=10, FILE=trim(fname))
            write(10,"(100g17.9)") this%tsim
@@ -479,27 +485,27 @@
        character(len=clen) :: tempname, fname
        integer :: ierr, fid, io_status
 
-       write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",rid, "_u.",tid
+       write(tempname,"(A7,A4,I2.2,A3,I0.6)") "RESTART", "_Run",rid, "_u.",tid
        fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
        call decomp_2d_read_one(1,this%u,fname, this%gpC)
 
-       write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",rid, "_v.",tid
+       write(tempname,"(A7,A4,I2.2,A3,I0.6)") "RESTART", "_Run",rid, "_v.",tid
        fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
        call decomp_2d_read_one(1,this%v,fname, this%gpC)
 
-       write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",rid, "_w.",tid
+       write(tempname,"(A7,A4,I2.2,A3,I0.6)") "RESTART", "_Run",rid, "_w.",tid
        fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
        call decomp_2d_read_one(1,this%w,fname, this%gpE)
 
        if (this%isStratified) then
-           write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",rid, "_T.",tid
+           write(tempname,"(A7,A4,I2.2,A3,I0.6)") "RESTART", "_Run",rid, "_T.",tid
            fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
            call decomp_2d_read_one(1,this%T,fname, this%gpC)
        end if 
 
        ! read RESTART File if nrank == 0
        if (nrank == 0) then
-           write(tempname,"(A7,A4,I2.2,A6,I6.6)") "RESTART", "_Run",rid, "_info.",tid
+           write(tempname,"(A7,A4,I2.2,A6,I0.6)") "RESTART", "_Run",rid, "_info.",tid
            fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
            fid = 10
            open(unit=fid,file=trim(fname),status="old",action="read")
@@ -784,7 +790,7 @@
        real(rkind), dimension(gpC%xsz(1), gpC%xsz(2), gpC%xsz(3)), intent(out) :: field
        character(len=clen) :: tempname, fname
 
-       write(tempname,"(A3,I2.2,A1,A4,A2,I6.6,A4)") "Run",RunID, "_",label,"_t",TIDX,".out"
+       write(tempname,"(A3,I2.2,A1,A4,A2,I0.6,A4)") "Run",RunID, "_",label,"_t",TIDX,".out"
        fname = InputDir(:len_trim(InputDir))//"/"//trim(tempname)
        
        open(777,file=trim(fname),status='old',iostat=ierr)
@@ -808,7 +814,7 @@
 
        do idx = 1,this%nprobes
            pid = this%probes(4,idx)
-           write(tempname,"(A3,I2.2,A6,I3.3,A4,I6.6,A4,I6.6,A4)") "Run",this%runID, "_PROBE",pid,"_tst",this%probeStartStep,"_ten",this%step,".out"
+           write(tempname,"(A3,I2.2,A6,I3.3,A4,I0.6,A4,I0.6,A4)") "Run",this%runID, "_PROBE",pid,"_tst",this%probeStartStep,"_ten",this%step,".out"
            fname = this%OutputDir(:len_trim(this%OutputDir))//"/"//trim(tempname)
            call write_2d_ascii(transpose(this%probe_data(:,idx,this%probeStartStep:this%step)), fname)
        end do 
@@ -817,7 +823,7 @@
        if (this%PreprocessForKS) then
            do idx = 1,this%nprobes
                pid = this%probes(4,idx)
-               write(tempname,"(A3,I2.2,A9,I3.3,A4,I6.6,A4,I6.6,A4)") "Run",this%runID, "_PROBE_KS",pid,"_tst",this%probeStartStep,"_ten",this%step,".out"
+               write(tempname,"(A3,I2.2,A9,I3.3,A4,I0.6,A4,I0.6,A4)") "Run",this%runID, "_PROBE_KS",pid,"_tst",this%probeStartStep,"_ten",this%step,".out"
                fname = this%OutputDir(:len_trim(this%OutputDir))//"/"//trim(tempname)
                call write_2d_ascii(transpose(this%KS_probe_data(:,idx,this%probeStartStep:this%step)), fname)
            end do 

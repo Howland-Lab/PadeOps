@@ -966,6 +966,12 @@ contains
                                     this%ThetaRef, this%wTh_surf, this%Fr, this%Re, this%isInviscid, sgsmod_stratified, &
                                     this%botBC_Temp, this%initSpinUp, this%use_z0_field, this%z0_xy_C)
             call this%sgsModel%link_pointers(this%nu_SGS, this%tauSGS_ij, this%tau13, this%tau23, this%q1, this%q2, this%q3, this%kappaSGS)
+            ! (WXL 08132026) Restore the wall model temporal filter state. Must
+            ! happen after sgsModel%init (which allocates the arrays) and after
+            ! readRestartFile (STEP 7, which fills u and v for the fallback).
+            if (useRestartFile) then
+               call this%sgsModel%readWallModelRestart(this%InputDir, restartfile_RID, restartfile_TID, this%u, this%v)
+            end if
             call message(0,"SGS model initialized successfully")
         end if 
         this%max_nuSGS = zero

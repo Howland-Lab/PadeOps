@@ -672,7 +672,7 @@ contains
         buffE = 0.d0
         if (this%igrid_sim%gpE%xst(3) == 1) buffE(:,:,1) = dat2d
 
-        write(tempname,"(A,I2.2,A,A,A,I6.6,A,I6.6,A)") "Run",this%run_id,"_",trim(label), &
+        write(tempname,"(A,I2.2,A,A,A,I0.6,A,I0.6,A)") "Run",this%run_id,"_",trim(label), &
               "_t",this%igrid_sim%step,"_n",this%wm_counter,".s2D"
         fname = this%budgets_Dir(:len_trim(this%budgets_Dir))//"/"//trim(tempname)
 
@@ -2203,15 +2203,15 @@ subroutine DumpBudget4_23(this)
             call MPI_reduce(this%runningSum_sc_turb, this%runningSum_turb, 8*this%igrid_sim%WindTurbineArr%nTurbines, mpirkind, MPI_SUM, 0, MPI_COMM_WORLD, ierr)
         endif
         if (nrank == 0) then
-            write(tempname,"(A3,I2.2,A2,I6.6,A4)") "Run", this%run_id,"_t",this%igrid_sim%step,".sth"   ! time and horz averages of scalars
+            write(tempname,"(A3,I2.2,A2,I0.6,A4)") "Run", this%run_id,"_t",this%igrid_sim%step,".sth"   ! time and horz averages of scalars
             fname = this%budgets_Dir(:len_trim(this%budgets_Dir))//"/"//trim(tempname)
             open(unit=771,file=fname,status='unknown')
             if(this%useWindTurbines) then
-                write(771,'(e19.12,1x,i7,1x,16016(e19.12,1x))') this%igrid_sim%tsim, this%counter, &
+                write(771,'(e19.12,1x,i0,1x,16016(e19.12,1x))') this%igrid_sim%tsim, this%counter, &
                 this%runningSum_sc  /(real(this%counter, rkind) + 1.0d-18), &
                 this%runningSum_turb/(real(this%counter, rkind) + 1.0d-18) ! change if using more than 2000 turbines
             else
-                write(771,'(e19.12,1x,i7,1x,5(e19.12,1x))') this%igrid_sim%tsim, this%counter, &
+                write(771,'(e19.12,1x,i0,1x,5(e19.12,1x))') this%igrid_sim%tsim, this%counter, &
                 this%runningSum_sc  /(real(this%counter, rkind) + 1.0d-18)
             endif
             close(771)
@@ -2227,7 +2227,7 @@ subroutine DumpBudget4_23(this)
         integer, intent(in) :: fieldID, BudgetID
         character(len=clen) :: fname, tempname 
 
-        write(tempname,"(A3,I2.2,A7,I1.1,A5,I2.2,A2,I6.6,A2,I6.6,A4)") "Run",this%run_id,"_budget",BudgetID,"_term",fieldID,"_t",this%igrid_sim%step,"_n",this%counter,".s3D"
+        write(tempname,"(A3,I2.2,A7,I1.1,A5,I2.2,A2,I0.6,A2,I0.6,A4)") "Run",this%run_id,"_budget",BudgetID,"_term",fieldID,"_t",this%igrid_sim%step,"_n",this%counter,".s3D"
         fname = this%budgets_Dir(:len_trim(this%budgets_Dir))//"/"//trim(tempname)
 
         call decomp_2d_write_one(1,field,fname, this%igrid_sim%gpC)
@@ -2241,7 +2241,7 @@ subroutine DumpBudget4_23(this)
         integer, intent(in) :: fieldID, BudgetID, componentID
         character(len=clen) :: fname, tempname 
 
-        write(tempname,"(A3,I2.2,A7,I1.1,A1,I2.2,A5,I2.2,A2,I6.6,A2,I6.6,A4)") "Run",this%run_id,"_budget",BudgetID,"_",componentID,"_term",fieldID,"_t",this%igrid_sim%step,"_n",this%counter,".s3D"
+        write(tempname,"(A3,I2.2,A7,I1.1,A1,I2.2,A5,I2.2,A2,I0.6,A2,I0.6,A4)") "Run",this%run_id,"_budget",BudgetID,"_",componentID,"_term",fieldID,"_t",this%igrid_sim%step,"_n",this%counter,".s3D"
         fname = this%budgets_Dir(:len_trim(this%budgets_Dir))//"/"//trim(tempname)
 
         call decomp_2d_write_one(1,field,fname, this%igrid_sim%gpC)
@@ -2506,7 +2506,7 @@ subroutine DumpBudget4_23(this)
         character(len=clen) :: fname, tempname
         character(len=clen), intent(in) :: dir
 
-        write(tempname,"(A3,I2.2,A7,I1.1,A5,I2.2,A2,I6.6,A2,I6.6,A4)") "Run",runID,"_budget",budgetID,"_term",fieldID,"_t",timeID,"_n",counterID,".s3D"
+        write(tempname,"(A3,I2.2,A7,I1.1,A5,I2.2,A2,I0.6,A2,I0.6,A4)") "Run",runID,"_budget",budgetID,"_term",fieldID,"_t",timeID,"_n",counterID,".s3D"
         fname = dir(:len_trim(dir))//"/"//trim(tempname)
 
         call decomp_2d_read_one(1,field,fname, this%igrid_sim%gpC)           
@@ -2520,7 +2520,7 @@ subroutine DumpBudget4_23(this)
         character(len=clen) :: fname, tempname
         character(len=clen), intent(in) :: dir
 
-        write(tempname,"(A3,I2.2,A7,I1.1,A1,I2.2,A5,I2.2,A2,I6.6,A2,I6.6,A4)") "Run",runID,"_budget",budgetID,"_", componentID,"_term",fieldID,"_t",timeID,"_n",counterID,".s3D"
+        write(tempname,"(A3,I2.2,A7,I1.1,A1,I2.2,A5,I2.2,A2,I0.6,A2,I0.6,A4)") "Run",runID,"_budget",budgetID,"_", componentID,"_term",fieldID,"_t",timeID,"_n",counterID,".s3D"
         fname = dir(:len_trim(dir))//"/"//trim(tempname)
         call decomp_2d_read_one(1,field,fname, this%igrid_sim%gpC)           
     end subroutine 

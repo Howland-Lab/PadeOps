@@ -129,8 +129,12 @@ module sgsmod_igrid
             procedure, private :: getfilteredMatchingVelocity 
             procedure, private :: compute_surface_stress 
             procedure, private :: compute_local_wallmodel 
-            procedure, private :: getMO_wallfunction 
-            
+            procedure, private :: getMO_wallfunction
+            ! (WXL 08132026) wall model temporal filter restart
+            procedure          :: dumpWallModelRestart
+            procedure          :: readWallModelRestart
+            procedure, private :: readWallModelPlane
+
 
             !! ALL DYNAMIC PROCEDURE SUBROUTINES
             procedure, private :: allocateMemory_DynamicProcedure

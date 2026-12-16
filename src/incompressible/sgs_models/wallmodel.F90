@@ -67,6 +67,149 @@ subroutine initWallModel(this, SurfaceFilterFact)
 end subroutine
 
 
+! (WXL 08132026) START: restart support for the temporally filtered matching
+! velocities used by the Bou-Zeid wall model (TemporalFilter = .TRUE.).
+! Without this, WallMUmatching/WallMVmatching are reset to 0.1 at every restart
+! and the exponential filter needs O(dz/(2*kappa*WMEpsilonFact)) of simulation
+! time to recover, so the wall stress is far too small right after each restart.
+!
+! The two fields live on the x-pencil (x,y) footprint of gpC and are only
+! meaningful on the ranks that own the first z-slab (the ranks that supply the
+! matching level to computeWallStress), so they are stored as a single global
+! (nx,ny) plane, written from global z-level 1 and read back by every rank
+! according to its own (x,y) footprint.
+subroutine dumpWallModelRestart(this, outputdir, runID, tid)
+   use decomp_2d_io, only: decomp_2d_write_plane
+   class(sgs_igrid), intent(in) :: this
+   character(len=*), intent(in) :: outputdir
+   integer, intent(in) :: runID, tid
+   real(rkind), dimension(:,:,:), allocatable :: buff
+   character(len=clen) :: tempname, fname
+   integer :: k
+
+   if (.not. this%TemporalFilter) return
+   if (.not. allocated(this%WallMUmatching)) return
+
+   allocate(buff(this%gpC%xsz(1), this%gpC%xsz(2), this%gpC%xsz(3)))
+
+   do k = 1, this%gpC%xsz(3)
+      buff(:,:,k) = this%WallMUmatching
+   end do
+   write(tempname,"(A7,A4,I2.2,A5,I0.6)") "RESTART", "_Run", runID, "_wmu.", tid
+   fname = outputdir(:len_trim(outputdir))//"/"//trim(tempname)
+   call decomp_2d_write_plane(1, buff, 3, 1, fname, this%gpC)
+
+   do k = 1, this%gpC%xsz(3)
+      buff(:,:,k) = this%WallMVmatching
+   end do
+   write(tempname,"(A7,A4,I2.2,A5,I0.6)") "RESTART", "_Run", runID, "_wmv.", tid
+   fname = outputdir(:len_trim(outputdir))//"/"//trim(tempname)
+   call decomp_2d_write_plane(1, buff, 3, 1, fname, this%gpC)
+
+   deallocate(buff)
+
+   call message(1, "Just dumped the wall model matching velocities (RESTART_*_wmu/wmv)")
+end subroutine
+
+subroutine readWallModelRestart(this, inputdir, runID, tid, u, v)
+   class(sgs_igrid), intent(inout) :: this
+   character(len=*), intent(in) :: inputdir
+   integer, intent(in) :: runID, tid
+   real(rkind), dimension(this%gpC%xsz(1),this%gpC%xsz(2),this%gpC%xsz(3)), intent(in) :: u, v
+   character(len=clen) :: tempname, fnameU, fnameV
+   logical :: haveU, haveV, okU, okV
+   integer :: kmatch
+
+   if (.not. this%TemporalFilter) return
+   if (.not. allocated(this%WallMUmatching)) return
+
+   write(tempname,"(A7,A4,I2.2,A5,I0.6)") "RESTART", "_Run", runID, "_wmu.", tid
+   fnameU = inputdir(:len_trim(inputdir))//"/"//trim(tempname)
+   write(tempname,"(A7,A4,I2.2,A5,I0.6)") "RESTART", "_Run", runID, "_wmv.", tid
+   fnameV = inputdir(:len_trim(inputdir))//"/"//trim(tempname)
+
+   inquire(file=trim(fnameU), exist=haveU)
+   inquire(file=trim(fnameV), exist=haveV)
+
+   okU = .false.; okV = .false.
+   if (haveU .and. haveV) then
+      call this%readWallModelPlane(this%WallMUmatching, fnameU, okU)
+      call this%readWallModelPlane(this%WallMVmatching, fnameV, okV)
+   end if
+
+   if (okU .and. okV) then
+      call message(1, "Wall model matching velocities restored from the RESTART files")
+   else
+      ! Older restart files do not carry the filter state (and a file written on
+      ! a different grid is unusable). Seeding the filter with the instantaneous
+      ! matching-plane velocity is a much better guess than the 0.1
+      ! initialization, but it is not the filtered state.
+      kmatch = min(this%WM_matchingIndex, this%gpC%xsz(3))
+      this%WallMUmatching = u(:,:,kmatch)
+      this%WallMVmatching = v(:,:,kmatch)
+      call message(0, "WARNING: could not read RESTART_*_wmu/wmv for the wall model temporal filter.")
+      call message(1, "Seeding the filter with the instantaneous matching-plane velocity instead.")
+   end if
+
+end subroutine
+
+subroutine readWallModelPlane(this, plane, fname, success)
+   use kind_parameters, only: mpirkind
+   class(sgs_igrid), intent(in) :: this
+   real(rkind), dimension(this%gpC%xsz(1),this%gpC%xsz(2)), intent(inout) :: plane
+   character(len=*), intent(in) :: fname
+   logical, intent(out) :: success
+   integer, dimension(2) :: sizes, subsizes, starts
+   integer(kind=MPI_OFFSET_KIND) :: disp, filesize, expectedsize
+   integer :: newtype, fh, ierr, readerr, nbytes
+   integer :: myok, allok
+
+   external :: MPI_FILE_OPEN, MPI_FILE_SET_VIEW, MPI_FILE_READ_ALL, MPI_FILE_CLOSE, MPI_FILE_GET_SIZE
+   external :: MPI_ALLREDUCE
+
+   success = .false.
+
+   ! Global (nx,ny) plane, each rank picking up its own x-pencil footprint.
+   ! Ranks that share an (x,y) footprint (different z-slabs) read the same data.
+   sizes(1)    = this%gpC%xsz(1);    sizes(2)    = this%gpC%ysz(2)
+   subsizes(1) = this%gpC%xsz(1);    subsizes(2) = this%gpC%xsz(2)
+   starts(1)   = this%gpC%xst(1)-1;  starts(2)   = this%gpC%xst(2)-1
+
+   call MPI_FILE_OPEN(mpi_comm_world, trim(fname), MPI_MODE_RDONLY, MPI_INFO_NULL, fh, ierr)
+   if (ierr .ne. MPI_SUCCESS) return
+
+   ! Guard against a restart file written on a different grid
+   call MPI_TYPE_SIZE(mpirkind, nbytes, ierr)
+   call MPI_FILE_GET_SIZE(fh, filesize, ierr)
+   expectedsize = int(sizes(1),MPI_OFFSET_KIND)*int(sizes(2),MPI_OFFSET_KIND)*int(nbytes,MPI_OFFSET_KIND)
+   if (filesize .ne. expectedsize) then
+      call MPI_FILE_CLOSE(fh, ierr)
+      call message(0, "WARNING: wall model RESTART plane has an unexpected size; ignoring it.")
+      return
+   end if
+
+   call MPI_TYPE_CREATE_SUBARRAY(2, sizes, subsizes, starts, MPI_ORDER_FORTRAN, &
+                                 mpirkind, newtype, ierr)
+   call MPI_TYPE_COMMIT(newtype, ierr)
+   disp = 0_MPI_OFFSET_KIND
+   call MPI_FILE_SET_VIEW(fh, disp, mpirkind, newtype, 'native', MPI_INFO_NULL, ierr)
+   call MPI_FILE_READ_ALL(fh, plane, subsizes(1)*subsizes(2), mpirkind, MPI_STATUS_IGNORE, readerr)
+   call MPI_FILE_CLOSE(fh, ierr)
+   call MPI_TYPE_FREE(newtype, ierr)
+
+   ! A failed read leaves `plane` holding garbage, which would be far worse than
+   ! the fallback seeding, so only claim success when the read actually worked.
+   ! All ranks must agree, otherwise some would restore the filter state from
+   ! the file while others silently fall back to a different seeding.
+   myok = 0
+   if (readerr .eq. MPI_SUCCESS) myok = 1
+   call MPI_ALLREDUCE(myok, allok, 1, MPI_INTEGER, MPI_MIN, mpi_comm_world, ierr)
+   success = (allok .eq. 1)
+   if (.not. success) call message(0, "WARNING: failed to read the wall model RESTART plane.")
+
+end subroutine
+! (WXL 08132026) END
+
 subroutine computeWallStress(this, u, v, T, uhat, vhat, That, xline, dt)
    class(sgs_igrid), intent(inout) :: this
    complex(rkind), dimension(this%sp_gpC%ysz(1),this%sp_gpC%ysz(2),this%sp_gpC%ysz(3)), intent(in) :: uhat, vhat, That
