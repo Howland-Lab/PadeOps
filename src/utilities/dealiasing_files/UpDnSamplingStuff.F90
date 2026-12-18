@@ -4,6 +4,9 @@
         real(rkind), dimension(this%physical%xsz(1),this%physical%xsz(2),this%physical%xsz(3)), intent(in) :: input
         real(rkind), dimension(this%physicalUP%xsz(1),this%physicalUP%xsz(2),this%physicalUP%xsz(3)), intent(out) :: output
         integer :: nx, ny, k
+
+        if (.not. this%dodealiasing) call decomp_2d_abort(306, &
+            "fft_3d%upsample needs the dealiasing buffers: initialize with dodealiasing=.true.")
         
         
         nx = this%Physical%xsz(1); ny = this%Physical%ysz(2)
@@ -41,6 +44,9 @@
         real(rkind), dimension(this%physicalUP%xsz(1),this%physicalUP%xsz(2),this%physicalUP%xsz(3)), intent(in) :: input
         real(rkind), dimension(this%physical%xsz(1),this%physical%xsz(2),this%physical%xsz(3)), intent(out) :: output
         integer :: nx, ny, k
+
+        if (.not. this%dodealiasing) call decomp_2d_abort(306, &
+            "fft_3d%downsample needs the dealiasing buffers: initialize with dodealiasing=.true.")
 
         nx = this%Physical%xsz(1); ny = this%Physical%ysz(2)
 

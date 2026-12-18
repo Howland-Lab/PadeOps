@@ -24,6 +24,7 @@ do_z_budget              = .false.
 do_TKE_budget            = .false. 
 do_MKE_budget            = .false. 
 do_TMP_budget            = .false. 
+exhaustiveFFT            = .true.  ! FFTW plan search: .true. exhaustive (slow setup), .false. measure (fast setup); same results to round-off
 /
 &BOX
 x1                       = 25.0

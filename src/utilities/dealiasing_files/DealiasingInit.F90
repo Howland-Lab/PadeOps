@@ -144,6 +144,8 @@ subroutine alloc_upsampledArr(this,arr2alloc)
     class(fft_3d), intent(in) :: this
     real(rkind), dimension(:,:,:), allocatable, intent(out) :: arr2alloc
 
+    if (.not. this%dodealiasing) call decomp_2d_abort(306, &
+        "fft_3d%alloc_upsampledArr needs the dealiasing setup: initialize with dodealiasing=.true.")
     if (allocated(arr2alloc)) deallocate(arr2alloc)
     allocate(arr2alloc(this%PhysicalUP%xsz(1),this%PhysicalUP%xsz(2), this%PhysicalUP%xsz(3)))
 

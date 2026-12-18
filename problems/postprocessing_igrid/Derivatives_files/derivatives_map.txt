@@ -1,0 +1,53 @@
+# Map file for Derivatives: one input field per line, followed by the
+# directions to differentiate it in and two optional keywords. Each file is
+# read once; one output <outputdir>/dd<dir>_<filename> is written per direction.
+#
+#   <filename (relative to inputdir)>, (<directions>) [, grid=edge] [, bc=(<bottom>,<top>)]
+#
+# Directions: any of x, y, z; spaces, commas and brackets are optional
+#   ("(x,y,z)", "x z", "z" all work).
+# grid=edge: the field is stored on the nz+1 edge points (e.g. w). Without it
+#   the field is taken to be on the nz cell centres (u, v, p, T, ...).
+#   nz in the input file is always the number of cell centres.
+# bc=(bottom,top): z boundary parities, used only by z-derivatives. Each is
+#   -1 (odd), 1 (even) or 0 (no symmetry assumed: one-sided boundary stencil).
+#   Lines without bc= use bottom_BC/top_BC from the input file (0 if unset there).
+#   For parity-based closures, match the run that produced the field
+#   (igrid's uBC_*, wBC_*, ...).
+#
+# Parities used by PadeOps (igrid.F90, get_boundary_conditions_stencil), by
+# wall type: botWall/topWall = 1 no-slip, 2 slip, 3 wall model.
+#
+#   field         usual grid   no-slip (1)   slip (2)   wall model (3)
+#   u, v             cell          0           +1            0
+#   w                edge         +1           -1           -1
+#   u'w', v'w'       cell          0           -1           -1     (UWBC, VWBC)
+#   w'w'             cell         +1           +1           +1     (WWBC)
+#
+# A parity describes the field's symmetry across the wall, not where it is
+# stored, so it does not change if a field is on the other grid. E.g. w
+# interpolated to cells (wC, as written by the budgets): drop grid=edge, keep
+# bc=(-1,-1) for botWall=3/topWall=2 (igrid does the same for its cell-centred
+# mean w). Note the budget classes themselves take z-derivatives of cell
+# fields with bc=(0,0); use that to reproduce their numbers exactly.
+#
+# Use the bottom-wall column for b and the top-wall column for t. Example for
+# a wall model at the surface and a slip wall at the top (botWall=3,
+# topWall=2): u, v -> bc=(0,1); w -> bc=(-1,-1).
+# Temperature: 0 for a Dirichlet wall (botBC_temp/topBC_temp = 0, 2, 3),
+# +1 for a homogeneous Neumann wall (= 1).
+# Note: for an edge field the z-derivative is computed on cells and
+# interpolated back to edges with parity (0,0). That matches igrid for slip
+# and wall-model walls; at a no-slip wall igrid uses -1 for dw/dz instead.
+#
+# Before any work starts, every line is checked. A malformed line (bad keyword,
+# bad direction, ...) or one whose file is missing or the wrong size for its
+# grid is skipped with a warning giving the line number and the reason; all
+# other lines are still processed. A summary at the end lists what was skipped.
+# Filenames must not contain commas. Blank lines and lines starting with
+# '#' or '!' are ignored.
+
+# Example: botWall=3 (wall model), topWall=2 (slip)
+Run0001_u_t000100.out, (x,y,z), bc=(0,1)
+Run0001_v_t000100.out, (x,y,z), bc=(0,1)
+Run0001_w_t000100.out, (x,y,z), grid=edge, bc=(-1,-1)

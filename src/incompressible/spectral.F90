@@ -43,6 +43,7 @@ module spectralMod
         real(rkind) :: normfact, normfactZ
         type(decomp_info), allocatable, public :: spectdecomp, physdecomp, dealiasdecomp
         logical                                :: StoreK = .true., init_periodicInZ = .false.
+        logical                                :: allocFFTDealiasBuffers = .true. ! 3/2-padded buffers for FT%upsample/downsample
         logical, public :: carryingZeroK = .false.
         integer, public :: zeroK_i = 123456, zeroK_j = 123456
         real(rkind), dimension(:,:), allocatable :: GsurfaceFilter
@@ -1090,7 +1091,7 @@ contains
         deallocate(rbuffz, cbuffz, rbuffz1)
     end subroutine
 
-    subroutine init(this,pencil, nx_g, ny_g, nz_g, dx, dy, dz, scheme, filt, dimTransform, fixOddball, use2decompFFT, useConsrvD2, createK, exhaustiveFFT, init_periodicInZ, dealiasF, dealiasType)
+    subroutine init(this,pencil, nx_g, ny_g, nz_g, dx, dy, dz, scheme, filt, dimTransform, fixOddball, use2decompFFT, useConsrvD2, createK, exhaustiveFFT, init_periodicInZ, dealiasF, dealiasType, allocDealiasBuffers)
         class(spectral),  intent(inout)         :: this
         character(len=1), intent(in)            :: pencil              ! PHYSICAL decomposition direction
         integer,          intent(in)            :: nx_g, ny_g, nz_g    ! Global data size
@@ -1106,6 +1107,11 @@ contains
         logical, intent(in),          optional  :: init_periodicInZ
         real(rkind), intent(in),      optional  :: dealiasF
         integer, intent(in),          optional  :: dealiasType
+        logical, intent(in),          optional  :: allocDealiasBuffers ! Allocate the 3/2-padded buffers used by dealiasedMult/Div/Square - default is TRUE
+        if (present(allocDealiasBuffers)) then
+            this%allocFFTDealiasBuffers = allocDealiasBuffers
+        end if
+
         if (present(createK)) then
             this%storeK = createK
         end if
@@ -1258,7 +1264,7 @@ contains
         & (found in: src/utilities/fft_3d.F90)  ***** ")
         allocate(this%FT)
         ierr = this%FT%init(nx_g,ny_g,nz_g,pencil, dx, &
-            dy,dz, useExhaustiveFFT, .false., .false.)
+            dy,dz, useExhaustiveFFT, .false., .false., dodealiasing=this%allocFFTDealiasBuffers)
         if (ierr == 0) then
             call message (3, "Successfully initialized!")
         else

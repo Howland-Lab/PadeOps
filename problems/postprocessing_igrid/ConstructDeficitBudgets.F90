@@ -25,15 +25,22 @@ module constructDeficitBudgets_mod
    logical :: do_TKE_budget=.false.
    logical :: do_MKE_budget=.false.
    logical :: do_TMP_budget=.false.
+   ! FFTW planning: .true. = FFTW_EXHAUSTIVE (slow to plan, can be slightly faster per
+   ! transform), .false. = FFTW_MEASURE. Worth it only when many transforms are done,
+   ! i.e. long startIDX..endIDX ranges. Results differ only at round-off.
+   logical :: exhaustiveFFT=.true.
    real(rkind) :: x1=zero, x2=zero, y1=zero, y2=zero, z1=zero, z2=zero
    ! ------------------------------------------------------------------ !
    
-   type(spectral), target  :: spectE, spectC
+   type(spectral), target  :: spectC
    type(decomp_info) :: gpC, gpE
-   type(decomp_info), pointer :: sp_gpC, sp_gpE
+   type(decomp_info), pointer :: sp_gpC => null()   ! Points to spectC%spectdecomp
+   type(decomp_info), pointer :: sp_gpE => null()   ! Spectral decomposition of the edge grid (only used by the fd02 scheme)
    type(Pade6stagg) :: Pade6opZ
    real(rkind) :: dx, dy, dz
-   real(rkind), dimension(:,:,:,:), allocatable, target :: mesh
+
+   ! 1D coordinates of the local x-pencil (cell centers in z)
+   real(rkind), dimension(:), allocatable :: xloc, yloc, zloc
    integer :: uBC_bottom, uBC_top, vBC_bottom, vBC_top, wBC_bottom, wBC_top
    integer :: nx_box, ix1g, ix2g
    real(rkind), dimension(:), allocatable :: xstations
@@ -45,10 +52,11 @@ module constructDeficitBudgets_mod
    real(rkind), dimension(:,:), allocatable :: TKEprofiles
    real(rkind), dimension(:,:), allocatable :: MKEprofiles
    real(rkind), dimension(:,:), allocatable :: TMPprofiles
-   real(rkind), dimension(:,:,:,:), allocatable, target :: rbuffxC
-   real(rkind), dimension(:,:,:), pointer :: du, dv, dw
-   real(rkind), dimension(:,:,:), pointer :: ubase, vbase, wbase
-   real(rkind), dimension(:,:,:), pointer :: buffer, bf
+   ! Separate allocatables (not pointers into one 4D array): the compiler can then prove
+   ! they do not alias and does not create a full-size temporary for every array expression.
+   real(rkind), dimension(:,:,:), allocatable :: du, dv, dw
+   real(rkind), dimension(:,:,:), allocatable :: ubase, vbase, wbase
+   real(rkind), dimension(:,:,:), allocatable :: buffer, bf
    complex(rkind), dimension(:,:,:), allocatable :: cbuffyC
    complex(rkind), dimension(:,:,:,:), allocatable :: cbuffzC
    
@@ -167,11 +175,11 @@ module constructDeficitBudgets_mod
       ix1g =  HUGE_I
       ix2g = -HUGE_I
 
-      do iL = 1, size(mesh,1)
+      do iL = 1, size(xloc)
          ig = gpC%xst(1) + (iL - 1)  ! local-to-global x index
 
          ! x is constant on an x-plane for structured meshes; sample one point on that plane
-         xplane = mesh(iL, 1, 1, 1)
+         xplane = xloc(iL)
 
          if (xplane >= xmin .and. xplane <= xmax) then
             ix1g = min(ix1g, ig)
@@ -192,7 +200,7 @@ module constructDeficitBudgets_mod
       allocate(xstations(nx_box))
       do ibox = 1, nx_box
          iL = ix1g + ibox - 1
-         xstations(ibox) = mesh(iL,1,1,1)
+         xstations(ibox) = xloc(iL)
       end do
    end subroutine
 
@@ -203,7 +211,7 @@ module constructDeficitBudgets_mod
 
       ! Locals
       integer :: ierr
-      integer :: iL
+      integer :: iL, j, k
       integer :: ig
       real(rkind) :: xmin, xmax, ymin, ymax, zmin, zmax, xplane
       real(rkind), allocatable :: prof_local(:)
@@ -224,19 +232,26 @@ module constructDeficitBudgets_mod
       zmin = min(z1, z2);  zmax = max(z1, z2)
 
       !----------------------------
+      ! Mask over the local y-z plane. The grid is structured, so the
+      ! mask is the same on every x-plane: build it once.
+      !----------------------------
+      do k = 1, size(f,3)
+         do j = 1, size(f,2)
+            mask_yz(j,k) = (yloc(j) >= ymin .and. yloc(j) <= ymax) .and. &
+                           (zloc(k) >= zmin .and. zloc(k) <= zmax)
+         end do
+      end do
+
+      !----------------------------
       ! Local contribution: for each local x-plane that lies in [xmin,xmax],
       ! sum f over (y,z) points whose (y,z) are within box bounds.
       ! Accumulate into prof_local at the position corresponding to global x-index.
       !----------------------------
       do iL = 1, size(f,1)
          ig = gpC%xst(1) + (iL - 1)
-         xplane = mesh(iL, 1, 1, 1)
+         xplane = xloc(iL)
 
          if (xplane >= xmin .and. xplane <= xmax) then
-            ! mask for this x-plane in y-z
-            mask_yz = (mesh(iL, :, :, 2) >= ymin .and. mesh(iL, :, :, 2) <= ymax) .and. &
-                        (mesh(iL, :, :, 3) >= zmin .and. mesh(iL, :, :, 3) <= zmax)
-
             prof_local(ig - ix1g + 1) = prof_local(ig - ix1g + 1) + sum(f(iL, :, :), mask=mask_yz)
          end if
       end do
@@ -754,8 +769,8 @@ module constructDeficitBudgets_mod
    end function escape_single_quotes
 
    subroutine ddx_R2R(f, dfdx)
-        real(rkind), dimension(:,:,:), intent(in) :: f
-        real(rkind), dimension(:,:,:), intent(out) :: dfdx
+        real(rkind), dimension(:,:,:), contiguous, intent(in) :: f
+        real(rkind), dimension(:,:,:), contiguous, intent(out) :: dfdx
 
         call spectC%fft(f, cbuffyC)
         call spectC%mtimes_ik1_ip(cbuffyC)
@@ -764,8 +779,8 @@ module constructDeficitBudgets_mod
     end subroutine 
 
     subroutine ddy_R2R(f, dfdy)
-        real(rkind), dimension(:,:,:), intent(in) :: f
-        real(rkind), dimension(:,:,:), intent(out) :: dfdy
+        real(rkind), dimension(:,:,:), contiguous, intent(in) :: f
+        real(rkind), dimension(:,:,:), contiguous, intent(out) :: dfdy
 
         call spectC%fft(f, cbuffyC)
         call spectC%mtimes_ik2_ip(cbuffyC)
@@ -774,8 +789,8 @@ module constructDeficitBudgets_mod
     end subroutine 
 
     subroutine ddz_R2R(f, dfdz, n1, n2)
-        real(rkind), dimension(:,:,:), intent(in) :: f
-        real(rkind), dimension(:,:,:), intent(out) :: dfdz
+        real(rkind), dimension(:,:,:), contiguous, intent(in) :: f
+        real(rkind), dimension(:,:,:), contiguous, intent(out) :: dfdz
         integer, intent(in) :: n1, n2
 
         call spectC%fft(f, cbuffyC)
@@ -788,42 +803,54 @@ module constructDeficitBudgets_mod
 
    subroutine initializeEverything()
       implicit none
-      integer :: ix1, iy1, iz1
-      integer :: ixn, iyn, izn
-      integer :: i,j,k
+      integer :: i
+
+      ! Spectral operations in x and y. The 2/3-rule dealiasing (spectC%dealias) is kept; only
+      ! the 3/2-padded buffers of dealiasedMult/Div/Square, which this program never calls,
+      ! are not allocated.
+      call spectC%init("x", nx, ny, nz, dx, dy, dz, "FOUR", '2/3rd', dimTransform=2, &
+                       fixOddball=.false., exhaustiveFFT=exhaustiveFFT, init_periodicInZ=.false., &
+                       allocDealiasBuffers=.false.)
+      sp_gpC => spectC%spectdecomp
+
+      ! Spectral decomposition of the edge grid: the same decomposition spectral%init builds for
+      ! nz+1 points. Only the decomposition is needed (by the fd02 scheme), so no second spectral
+      ! object is created for it.
+      allocate(sp_gpE)
+      call decomp_info_init(nx/2 + 1, ny, nz + 1, sp_gpE)
+      call message(0,'Spectral operators initialized')
 
       ! Allocate memory
       call message(0,'Allocating memory ...')
-      allocate(mesh(gpC%xsz(1),gpC%xsz(2),gpC%xsz(3), 3))
-
-      if(allocated(rbuffxC))deallocate(rbuffxC)
-      allocate(rbuffxC(gpC%xsz(1),gpC%xsz(2),gpC%xsz(3), 8))
-      du => rbuffxC(:,:,:,1)
-      dv => rbuffxC(:,:,:,2)
-      dw => rbuffxC(:,:,:,3)
-      ubase => rbuffxC(:,:,:,4)
-      vbase => rbuffxC(:,:,:,5)
-      wbase => rbuffxC(:,:,:,6)
-      bf => rbuffxC(:,:,:,7)
-      buffer => rbuffxC(:,:,:,8)
+      allocate(du    (gpC%xsz(1),gpC%xsz(2),gpC%xsz(3)))
+      allocate(dv    (gpC%xsz(1),gpC%xsz(2),gpC%xsz(3)))
+      allocate(dw    (gpC%xsz(1),gpC%xsz(2),gpC%xsz(3)))
+      allocate(ubase (gpC%xsz(1),gpC%xsz(2),gpC%xsz(3)))
+      allocate(vbase (gpC%xsz(1),gpC%xsz(2),gpC%xsz(3)))
+      allocate(wbase (gpC%xsz(1),gpC%xsz(2),gpC%xsz(3)))
+      allocate(bf    (gpC%xsz(1),gpC%xsz(2),gpC%xsz(3)))
+      allocate(buffer(gpC%xsz(1),gpC%xsz(2),gpC%xsz(3)))
       
       allocate(cbuffyC(sp_gpC%ysz(1),sp_gpC%ysz(2),sp_gpC%ysz(3)))
       allocate(cbuffzC(sp_gpC%zsz(1),sp_gpC%zsz(2),sp_gpC%zsz(3),2)) 
 
-      ! Create Mesh
-      ix1 = gpC%xst(1); iy1 = gpC%xst(2); iz1 = gpC%xst(3)
-      ixn = gpC%xen(1); iyn = gpC%xen(2); izn = gpC%xen(3)
-      do k=1,size(mesh,3)
-          do j=1,size(mesh,2)
-              do i=1,size(mesh,1)
-                  mesh(i,j,k,1) = real( ix1 + i - 1, rkind ) * dx
-                  mesh(i,j,k,2) = real( iy1 + j - 1, rkind ) * dy
-                  mesh(i,j,k,3) = real( iz1 + k - 1, rkind ) * dz + dz/two
-              end do
-          end do
+      ! Create the 1D coordinates of the local x-pencil.
+      ! Same arithmetic as the former 3D mesh array, so the values are bit-for-bit identical.
+      ! Keep the shift by -dx/-dy/-dz as a separate array statement: merging it into the loop
+      ! lets the compiler fuse it into an FMA, which changes the rounding and can move grid
+      ! nodes lying exactly on a box face in or out of the box.
+      allocate(xloc(gpC%xsz(1)), yloc(gpC%xsz(2)), zloc(gpC%xsz(3)))
+      do i = 1, gpC%xsz(1)
+         xloc(i) = real(gpC%xst(1) + i - 1, rkind) * dx
       end do
-      mesh(:,:,:,1) = mesh(:,:,:,1) - dx; mesh(:,:,:,2) = mesh(:,:,:,2) - dy; mesh(:,:,:,3) = mesh(:,:,:,3) - dz 
-      call message(0,'Created mesh.')
+      do i = 1, gpC%xsz(2)
+         yloc(i) = real(gpC%xst(2) + i - 1, rkind) * dy
+      end do
+      do i = 1, gpC%xsz(3)
+         zloc(i) = real(gpC%xst(3) + i - 1, rkind) * dz + dz/two
+      end do
+      xloc = xloc - dx; yloc = yloc - dy; zloc = zloc - dz
+      call message(0,'Created mesh coordinates.')
 
       ! Initialize Padeder
       call Pade6opz%init(gpC, sp_gpC, gpE, sp_gpE, dz, NumericalSchemeVert, PeriodicInZ, spectC)
@@ -852,7 +879,9 @@ module constructDeficitBudgets_mod
    subroutine release_memory()
     implicit none
 
-      if(allocated(mesh)) deallocate(mesh)
+      if(allocated(xloc)) deallocate(xloc)
+      if(allocated(yloc)) deallocate(yloc)
+      if(allocated(zloc)) deallocate(zloc)
       if(allocated(xprofiles)) deallocate(xprofiles)
       if(allocated(yprofiles)) deallocate(yprofiles)
       if(allocated(zprofiles)) deallocate(zprofiles)
@@ -860,12 +889,17 @@ module constructDeficitBudgets_mod
       if(allocated(MKEprofiles)) deallocate(MKEprofiles)
       if(allocated(TMPprofiles)) deallocate(TMPprofiles)
       if(allocated(xstations)) deallocate(xstations)
-      if(allocated(rbuffxC)) deallocate(rbuffxC)
-      nullify(du, dv, dw, ubase, vbase, wbase, bf, buffer)
+      if(allocated(du)) deallocate(du, dv, dw, ubase, vbase, wbase, bf, buffer)
+      if(allocated(cbuffyC)) deallocate(cbuffyC)
+      if(allocated(cbuffzC)) deallocate(cbuffzC)
       
+      nullify(sp_gpC)
       call spectC%destroy()
-      call spectE%destroy()
       call Pade6opZ%destroy()
+      if(associated(sp_gpE))then
+         call decomp_info_finalize(sp_gpE)
+         deallocate(sp_gpE)
+      end if
       call decomp_info_finalize(gpC)
       call decomp_info_finalize(gpE)
       call decomp_2d_finalize()
@@ -1930,7 +1964,7 @@ program constructDeficitBudgets
                     do_box_averaging, NumericalSchemeVert, &
                     PeriodicInZ, botWall, topWall, botBC_temp, &
                     do_x_budget, do_y_budget, do_z_budget, do_TKE_budget, do_MKE_budget, &
-                    do_TMP_budget
+                    do_TMP_budget, exhaustiveFFT
    namelist /BOX/ x1, x2, y1, y2, z1, z2
 
    ! Do MPI stuff
@@ -1957,12 +1991,8 @@ program constructDeficitBudgets
    call get_decomp_info(gpC)
    call decomp_info_init(nx, ny, nz + 1, gpE)
 
-   ! Initialize spectral
+   ! Grid spacing (spectral and Pade operators are set up in initializeEverything)
    dx = Lx/real(nx,rkind); dy = Ly/real(ny,rkind); dz = Lz/real(nz,rkind)
-   call spectC%init("x",nx,ny,nz, dx, dy,dz,"FOUR",'2/3rd', dimTransform=2, fixOddball=.false., init_periodicInZ=.false.)
-   call spectE%init("x",nx,ny,nz + 1,dx,dy,dz,"FOUR",'2/3rd', dimTransform=2, fixOddball=.false., init_periodicInZ=.false.)
-   sp_gpC => spectC%spectdecomp
-   sp_gpE => spectE%spectdecomp
 
    call initializeEverything()
 

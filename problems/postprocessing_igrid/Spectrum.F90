@@ -23,6 +23,8 @@ module spectrum_mod
    logical :: write_vertical_summary=.true.
    logical :: write_height_spectra=.false.
    logical :: write_yz_plane_spectra=.false.
+   logical :: need_height_spectra=.false.   ! height-resolved bins (height spectra or vertical summary)
+   logical :: need_component_buffer=.false. ! some field combines more than one file
 
    type(decomp_info) :: gpC
    type(decomp_info) :: gpYSpec
@@ -274,6 +276,15 @@ contains
       character(len=clen) :: infile
       integer :: i
       
+      if (spec%ncomponents == 1) then
+         ! Read straight into field; rbuffxC is only allocated when some field has several components.
+         infile = resolve_input_path(spec%components(1)%filename)
+         call message(1, 'Reading '//trim(infile))
+         call decomp_2d_read_one(1, field, trim(infile), gpC)
+         if (spec%components(1)%scale /= one) field = spec%components(1)%scale*field
+         return
+      end if
+
       field = zero
       rbuffxC = zero
       do i = 1, spec%ncomponents
@@ -361,9 +372,13 @@ contains
       allocate(spectrum_y_local(nbins_y), spectrum_y_global(nbins_y))
       allocate(counts_x_local(nbins_x), counts_x_global(nbins_x))
       allocate(counts_y_local(nbins_y), counts_y_global(nbins_y))
-      allocate(spectrum_height_local(nbins,nz), spectrum_height_global(nbins,nz))
-      allocate(counts_height_local(nbins,nz), counts_height_global(nbins,nz))
-      allocate(spectrum_yzplane_local(nbins_y,nx), spectrum_yzplane_global(nbins_y,nx))
+      if (need_height_spectra) then
+         allocate(spectrum_height_local(nbins,nz), spectrum_height_global(nbins,nz))
+         allocate(counts_height_local(nbins,nz), counts_height_global(nbins,nz))
+      end if
+      if (write_yz_plane_spectra) then
+         allocate(spectrum_yzplane_local(nbins_y,nx), spectrum_yzplane_global(nbins_y,nx))
+      end if
 
       do b = 1, nbins
          kbin(b) = (real(b,rkind) - half)*dk
@@ -389,12 +404,16 @@ contains
       counts_x_global = 0
       counts_y_local = 0
       counts_y_global = 0
-      spectrum_height_local = zero
-      spectrum_height_global = zero
-      counts_height_local = 0
-      counts_height_global = 0
-      spectrum_yzplane_local = zero
-      spectrum_yzplane_global = zero
+      if (need_height_spectra) then
+         spectrum_height_local = zero
+         spectrum_height_global = zero
+         counts_height_local = 0
+         counts_height_global = 0
+      end if
+      if (write_yz_plane_spectra) then
+         spectrum_yzplane_local = zero
+         spectrum_yzplane_global = zero
+      end if
    end subroutine init_bins
 
    subroutine init_yz_plane_spectra()
@@ -444,8 +463,10 @@ contains
       spectrum_y_local = zero
       counts_x_local = 0
       counts_y_local = 0
-      spectrum_height_local = zero
-      counts_height_local = 0
+      if (need_height_spectra) then
+         spectrum_height_local = zero
+         counts_height_local = 0
+      end if
 
       do k = 1, size(fhat,3)
          kg = spectC%spectdecomp%yst(3) + k - 1
@@ -465,8 +486,10 @@ contains
                if ((ibin >= 1) .and. (ibin <= nbins)) then
                   spectrum_local(ibin) = spectrum_local(ibin) + amp2
                   counts_local(ibin) = counts_local(ibin) + multiplicity
-                  spectrum_height_local(ibin,kg) = spectrum_height_local(ibin,kg) + amp2*real(nz,rkind)
-                  counts_height_local(ibin,kg) = counts_height_local(ibin,kg) + multiplicity
+                  if (need_height_spectra) then
+                     spectrum_height_local(ibin,kg) = spectrum_height_local(ibin,kg) + amp2*real(nz,rkind)
+                     counts_height_local(ibin,kg) = counts_height_local(ibin,kg) + multiplicity
+                  end if
                end if
 
                if ((ixbin >= 1) .and. (ixbin <= nbins_x)) then
@@ -488,16 +511,18 @@ contains
       call MPI_Reduce(spectrum_y_local, spectrum_y_global, nbins_y, mpirkind, MPI_SUM, 0, MPI_COMM_WORLD, ierr)
       call MPI_Reduce(counts_x_local, counts_x_global, nbins_x, MPI_INTEGER, MPI_SUM, 0, MPI_COMM_WORLD, ierr)
       call MPI_Reduce(counts_y_local, counts_y_global, nbins_y, MPI_INTEGER, MPI_SUM, 0, MPI_COMM_WORLD, ierr)
-      call MPI_Reduce(spectrum_height_local, spectrum_height_global, nbins*nz, &
-         mpirkind, MPI_SUM, 0, MPI_COMM_WORLD, ierr)
-      call MPI_Reduce(counts_height_local, counts_height_global, nbins*nz, &
-         MPI_INTEGER, MPI_SUM, 0, MPI_COMM_WORLD, ierr)
+      if (need_height_spectra) then
+         call MPI_Reduce(spectrum_height_local, spectrum_height_global, nbins*nz, &
+            mpirkind, MPI_SUM, 0, MPI_COMM_WORLD, ierr)
+         call MPI_Reduce(counts_height_local, counts_height_global, nbins*nz, &
+            MPI_INTEGER, MPI_SUM, 0, MPI_COMM_WORLD, ierr)
+      end if
 
       if (write_density .and. nrank == 0) then
          spectrum_global = spectrum_global/dk
          spectrum_x_global = spectrum_x_global/dkx
          spectrum_y_global = spectrum_y_global/dky
-         spectrum_height_global = spectrum_height_global/dk
+         if (need_height_spectra) spectrum_height_global = spectrum_height_global/dk
       end if
    end subroutine compute_spectrum
 
@@ -590,19 +615,24 @@ contains
          if (write_density) then
             spectral_x_energy = sum(spectrum_x_global)*dkx
             spectral_y_energy = sum(spectrum_y_global)*dky
-            spectral_height_energy = sum(spectrum_height_global)*dk/real(nz,rkind)
          else
             spectral_x_energy = sum(spectrum_x_global)
             spectral_y_energy = sum(spectrum_y_global)
-            spectral_height_energy = sum(spectrum_height_global)/real(nz,rkind)
          end if
          call message(2, 'Streamwise spectrum-integrated energy:', spectral_x_energy)
          call message(2, 'Streamwise spectrum Parseval absolute error:', abs(spectral_x_energy - physical_energy))
          call message(2, 'Spanwise spectrum-integrated energy:', spectral_y_energy)
          call message(2, 'Spanwise spectrum Parseval absolute error:', abs(spectral_y_energy - physical_energy))
-         call message(2, 'Height-resolved horizontal spectrum-integrated energy:', spectral_height_energy)
-         call message(2, 'Height-resolved horizontal spectrum Parseval absolute error:', &
-            abs(spectral_height_energy - physical_energy))
+         if (need_height_spectra) then
+            if (write_density) then
+               spectral_height_energy = sum(spectrum_height_global)*dk/real(nz,rkind)
+            else
+               spectral_height_energy = sum(spectrum_height_global)/real(nz,rkind)
+            end if
+            call message(2, 'Height-resolved horizontal spectrum-integrated energy:', spectral_height_energy)
+            call message(2, 'Height-resolved horizontal spectrum Parseval absolute error:', &
+               abs(spectral_height_energy - physical_energy))
+         end if
          if (write_yz_plane_spectra) then
             if (write_density) then
                spectral_yzplane_energy = sum(spectrum_yzplane_global)*dky/real(nx,rkind)
@@ -813,15 +843,18 @@ program spectrum
    dz = Lz/real(nz,rkind)
    npts = real(nx,rkind)*real(ny,rkind)*real(nz,rkind)
    nhorz = real(nx,rkind)*real(ny,rkind)
+   need_height_spectra = write_height_spectra .or. write_vertical_summary
 
    call decomp_2d_init(nx, ny, nz, prow, pcol)
    call decomp_info_init(nx, ny, nz, gpC)
 
+   ! Only one forward FFT per field is done, so the extra planning time of
+   ! FFTW_EXHAUSTIVE (the spectral default) cannot pay off: use FFTW_MEASURE.
    call spectC%init('x', nx, ny, nz, dx, dy, dz, 'FOUR', '2/3rd', &
-      dimTransform=2, fixOddball=.false., init_periodicInZ=.false.)
+      dimTransform=2, fixOddball=.false., exhaustiveFFT=.false., init_periodicInZ=.false., &
+      allocDealiasBuffers=.false.)
    
    allocate(field(gpC%xsz(1), gpC%xsz(2), gpC%xsz(3)))
-   allocate(rbuffxC(gpC%xsz(1), gpC%xsz(2), gpC%xsz(3)))
    call spectC%alloc_r2c_out(fhat)
 
    if (len_trim(fields) == 0) call gracefulExit('No field-spec file was provided in fields.', 105)
@@ -835,6 +868,13 @@ program spectrum
    call init_bins()
    call init_yz_plane_spectra()
    call read_field_specs(trim(infile), specs)
+
+   ! The component buffer is needed only if some field combines several files.
+   need_component_buffer = any(specs(:)%ncomponents > 1)
+   if (need_component_buffer) then
+      allocate(rbuffxC(gpC%xsz(1), gpC%xsz(2), gpC%xsz(3)))
+      call message(0, 'At least one field combines several files: allocating the component buffer')
+   end if
 
    do ispec = 1, size(specs)
       call message(0, 'Computing spectrum for '//trim(specs(ispec)%name))
@@ -851,11 +891,14 @@ program spectrum
       call export_yz_plane_spectra_csv(specs(ispec)%name)
    end do
 
-   deallocate(field, rbuffxC, fhat, kbin, spectrum_local, spectrum_global, counts_local, counts_global)
+   deallocate(field, fhat, kbin, spectrum_local, spectrum_global, counts_local, counts_global)
+   if (allocated(rbuffxC)) deallocate(rbuffxC)
    deallocate(kxbin, kybin, spectrum_x_local, spectrum_x_global, spectrum_y_local, spectrum_y_global)
    deallocate(counts_x_local, counts_x_global, counts_y_local, counts_y_global)
-   deallocate(spectrum_height_local, spectrum_height_global, counts_height_local, counts_height_global)
-   deallocate(spectrum_yzplane_local, spectrum_yzplane_global)
+   if (need_height_spectra) then
+      deallocate(spectrum_height_local, spectrum_height_global, counts_height_local, counts_height_global)
+   end if
+   if (write_yz_plane_spectra) deallocate(spectrum_yzplane_local, spectrum_yzplane_global)
    if (write_yz_plane_spectra) then
       call dfftw_destroy_plan(plan_r2c_y_plane)
       deallocate(field_y, field_yhat)
