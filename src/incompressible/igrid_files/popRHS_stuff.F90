@@ -1,8 +1,9 @@
-   subroutine populate_rhs(this, CopyForDNSpress, CopyForFringePress, copyForTurbinePress)
+   subroutine populate_rhs(this, CopyForDNSpress, CopyForFringePress, copyForTurbinePress, advanceMotion)
       class(igrid), intent(inout) :: this
       !integer,           intent(in)    :: RKstage
       logical, intent(in), optional :: CopyForDNSpress, CopyForFringePress, copyForTurbinePress
       logical :: copyFringeRHS, copyTurbRHS
+      logical, intent(in), optional :: advanceMotion
        
 
       if (present(copyForTurbinePress)) then
@@ -31,10 +32,10 @@
        if (this%useWindTurbines) then          
           if (copyTurbRHS) then
            call this%WindTurbineArr%getForceRHS(this%dt, this%u, this%v, this%wC, this%u_rhs, this%v_rhs, this%w_rhs, &
-                 this%newTimestep, this%inst_horz_avg_turb, uturb=this%urhs_turbine, vturb=this%vrhs_turbine, wturb=this%wrhs_turbine)
+                 this%newTimestep, this%inst_horz_avg_turb, uturb=this%urhs_turbine, vturb=this%vrhs_turbine, wturb=this%wrhs_turbine, advanceMotion=advanceMotion)
           else
                call this%WindTurbineArr%getForceRHS(this%dt, this%u, this%v, this%wC,&
-                                    this%u_rhs, this%v_rhs, this%w_rhs, this%newTimestep, this%inst_horz_avg_turb)
+                                    this%u_rhs, this%v_rhs, this%w_rhs, this%newTimestep, this%inst_horz_avg_turb, advanceMotion=advanceMotion)
           end if
        end if 
      

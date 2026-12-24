@@ -27,7 +27,7 @@ module actuatorDisk_FilteredMod
 
         real(rkind), dimension(:), allocatable :: xs, ys, zs  ! list of UNYAWED points for the ADM
         real(rkind), dimension(:), allocatable :: powerTime, uTime, vTime
-        logical :: useDynamicYaw, quickDecomp
+        logical :: useDynamicYaw, quickDecomp, useCTprime
 
         ! Grid Info
         integer :: nxLoc, nyLoc, nzLoc 
@@ -64,6 +64,8 @@ module actuatorDisk_FilteredMod
         procedure :: set_angle
         procedure :: set_ut
         procedure :: redraw
+        procedure :: set_cT
+        procedure :: get_cT
     end type
 
 
@@ -81,11 +83,11 @@ subroutine init(this, inputDir, ActuatorDisk_ID, xG, yG, zG, dx, dy, dz)
     real(rkind) :: diam=0.08d0, cT=0.65d0, h  !, Cp = 0.3
     real(rkind) :: yaw=0.d0, tilt=0.d0
     real(rkind) :: thickness=1.5d0, filterWidth=0.5, time2initialize=0.d0
-    logical :: useCorrection=.true., useDynamicYaw=.false., quickDecomp=.false., use_h=.false.
+    logical :: useCorrection=.true., useDynamicYaw=.false., quickDecomp=.false., use_h=.false., useCTprime = .true.
 
     ! Read input file for this turbine    
     namelist /ACTUATOR_DISK/ xLoc, yLoc, zLoc, diam, cT, yaw, tilt, filterWidth, useCorrection, &
-                             useDynamicYaw, thickness, quickDecomp, use_h
+                             useDynamicYaw, thickness, quickDecomp, use_h, useCTprime
     write(tempname,"(A13,I4.4,A10)") "ActuatorDisk_", ActuatorDisk_ID, "_input.inp"
     fname = InputDir(:len_trim(InputDir))//"/"//trim(tempname)
     this%fname = fname
@@ -106,6 +108,7 @@ subroutine init(this, inputDir, ActuatorDisk_ID, xG, yG, zG, dx, dy, dz)
     this%xLoc = xLoc; this%yLoc = yLoc; this%zLoc = zLoc
     this%cT = cT; this%diam = diam; this%yaw = yaw; this%tilt = tilt
     this%ut = 1.d0!; this%Cp = Cp
+    this%useCTprime = useCTprime  ! cT is local thrust coeff if true, else it is global thrust coeff CT
 
     this%uturb = zero; this%vturb = zero; this%wturb = zero
     
@@ -167,11 +170,19 @@ subroutine init(this, inputDir, ActuatorDisk_ID, xG, yG, zG, dx, dy, dz)
     this%xs = this%xLoc
      
     ! Correction factor (taylor series approx.)
-    if (useCorrection) then
-        this%M = one / (one + this%cT/two*this%delta/sqrt(3.d0*pi)/this%diam)
+    if (this%useCTprime) then
+        if (useCorrection) then
+            this%M = one / (one + this%cT/two*this%delta/sqrt(3.d0*pi)/this%diam)
+        else
+            this%M = one
+        end if
     else
+        ! CT mode: do not apply Shapiro M in solver
         this%M = one
-    end if 
+        if (useCorrection) then
+            call message(1, "WARNING: useCorrection=.true. ignored because useCTprime=.false.; M not applied in solver (apply correction in post-processing if desired).")
+        end if
+    end if
     
     this%useDynamicYaw = useDynamicYaw
     if (this%useDynamicYaw) then
@@ -456,8 +467,13 @@ subroutine get_RHS(this, u, v, w, rhsxvals, rhsyvals, rhszvals, budgetCall)
     !     call this%get_weights() 
     ! end if
 
-    ! Mean speed at the turbine, corrected with factor M
-    usp_sq = (this%ut)**2
+    if (this%useCTprime) then
+        ! CT' mode with mean speed at the turbine, corrected with factor M
+        usp_sq = (this%ut)**2
+    else
+        ! CT mode with nondimensional freestream = 1 in +x direction
+        usp_sq = (n(1,1))**2
+    end if
     force = -0.5d0*this%cT*(pi*(this%diam**2)/4.d0)*usp_sq
 
     rhsxvals = rhsxvals + force * n(1,1) * this%scalarSource
@@ -487,9 +503,18 @@ function get_power(this) result(power)
     real(rkind) :: power
     ! OLD: 
     !power = 0.5d0*this%Cp*(pi*(this%diam**2)/4.d0)*(this%ut)**3
-    
     ! New power assumes induction theory and uses CT' = CP'
-    power = 0.5d0*this%cT*(pi*(this%diam**2)/4.d0)*this%ut**3
+    power = 0.5d0*this%cT*(pi*(this%diam**2)/4.d0)
+    if (this%useCTprime) then
+        ! Thrust is defined as T = 0.5 * C_T' * A * u_d^2
+        power = power * this%ut**3
+    else
+        ! CT-mode power model with nondimensional ground-frame freestream U_inf = 1:
+        !   Thrust is defined as T = 0.5 * C_T * A * U_inf^2 = 0.5 * C_T * A (constant for fixed C_T),
+        !   Power is computed as P = T * u_d,n.
+        !   NOTE: This is a ground-frame CT convention (not rotor-frame CT).
+        power = power * this%ut ! will need to be corrected by M in post-processing
+    end if
 end function
 
 ! access turbine position
@@ -555,6 +580,18 @@ function get_udisk(this) result(udisk)
     class(actuatordisk_filtered), intent(in) :: this
     real(rkind) :: udisk
     udisk = this%ut    
+end function
+
+subroutine set_cT(this, cT_in)
+    class(actuatordisk_filtered), intent(inout) :: this
+    real(rkind), intent(in) :: cT_in
+    this%cT = cT_in
+end subroutine
+
+function get_cT(this) result(cT_out)
+    class(actuatordisk_filtered), intent(in) :: this
+    real(rkind) :: cT_out
+    cT_out = this%cT
 end function
 
 ! rebuilds forcing kernel

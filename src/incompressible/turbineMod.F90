@@ -550,7 +550,7 @@ subroutine halo_communication(this, u, v, wC)
 
 end subroutine
 
-subroutine getForceRHS(this, dt, u, v, wC, urhs, vrhs, wrhs, newTimeStep, inst_horz_avg, uturb, vturb, wturb, budgetCall)
+subroutine getForceRHS(this, dt, u, v, wC, urhs, vrhs, wrhs, newTimeStep, inst_horz_avg, uturb, vturb, wturb, budgetCall, advanceMotion)
     class(TurbineArray), intent(inout), target :: this
     real(rkind),                                                                         intent(in) :: dt
     real(rkind),    dimension(this%gpC%xsz(1),   this%gpC%xsz(2),   this%gpC%xsz(3)),    intent(in) :: u, v, wC
@@ -561,6 +561,7 @@ subroutine getForceRHS(this, dt, u, v, wC, urhs, vrhs, wrhs, newTimeStep, inst_h
     complex(rkind), dimension(this%sp_gpC%ysz(1),this%sp_gpC%ysz(2),this%sp_gpC%ysz(3)), intent(inout), optional :: uturb, vturb
     complex(rkind), dimension(this%sp_gpE%ysz(1),this%sp_gpE%ysz(2),this%sp_gpE%ysz(3)), intent(inout), optional :: wturb
     logical,                                                                             intent(in), optional :: budgetCall
+    logical,                                                                             intent(in), optional :: advanceMotion
     integer :: i, tavg, temp
     character(len=clen) :: tempname, tempname2, fname
     real(rkind) :: alpha_m, tmp, dirStd = 0.d0
@@ -778,6 +779,9 @@ subroutine getForceRHS(this, dt, u, v, wC, urhs, vrhs, wrhs, newTimeStep, inst_h
                ! time should not advance if getForceRHS is being called for budget calculations
                callTimeAdvance = .true.
                if (present(budgetCall)) callTimeAdvance = (.not. budgetCall)
+               if (present(advanceMotion)) then
+                  callTimeAdvance = callTimeAdvance .and. advanceMotion
+               endif
                ! needed calculations for each turbine
                do i = 1, this%nTurbines
                     ! TODO move outside switch/case

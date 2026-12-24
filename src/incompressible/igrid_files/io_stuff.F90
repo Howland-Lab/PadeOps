@@ -31,19 +31,30 @@
        end if
 
        if (nrank == 0) then
-           write(tempname,"(A7,A4,I2.2,A6,I6.6)") "RESTART", "_Run",this%runID, "_info.",this%step
-           fname = this%OutputDir(:len_trim(this%OutputDir))//"/"//trim(tempname)
-           OPEN(UNIT=10, FILE=trim(fname))
-           write(10,"(100g15.5)") this%tsim
-           if (this%useControl) then
-              write(10,"(100g15.5)") this%G_alpha
-           end if
-           close(10)
-       end if 
+          write(tempname,"(A7,A4,I2.2,A6,I6.6)") "RESTART", "_Run", this%runID, "_info.", this%step
+          fname = this%OutputDir(:len_trim(this%OutputDir))//"/"//trim(tempname)
+          open(unit=10, file=trim(fname), status="replace", action="write")
+
+          ! Global simulation time
+          write(10, "(ES26.17E3)") this%tsim
+
+          ! Controller state
+          if (this%useControl) then
+              write(10, "(100(ES26.17E3,1X))") this%G_alpha
+          endif
+
+          ! Dynamic turbine state
+          if (this%WindTurbineArr%useDynamicTurbine) then
+              ! Assumes all dynamic turbines share the same time and phase
+              write(10, "(ES26.17E3)") this%WindTurbineArr%dynamicArray(1)%time
+              write(10, "(ES26.17E3)") this%WindTurbineArr%dynamicArray(1)%phase_turbine
+          endif
+
+          close(10)
+      endif
 
        call mpi_barrier(mpi_comm_world, ierr)
        call message(1, "Just Dumped a RESTART file")
-
    end subroutine
 
    ! NOTE: If you want to dump an edge field, you need to call in dumpFullField
@@ -470,59 +481,145 @@
    end subroutine
 
    subroutine readRestartFile(this, tid, rid)
-       use decomp_2d_io
-       use mpi
-       use exits, only: message
-       use kind_parameters, only: mpirkind
-       class(igrid), intent(inout) :: this
-       integer, intent(in) :: tid, rid
-       character(len=clen) :: tempname, fname
-       integer :: ierr, fid, io_status
+        use decomp_2d_io
+        use mpi
+        use exits, only: message, gracefulExit
+        use kind_parameters, only: mpirkind
 
-       write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",rid, "_u.",tid
-       fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
-       call decomp_2d_read_one(1,this%u,fname, this%gpC)
+        class(igrid), intent(inout) :: this
+        integer, intent(in) :: tid, rid
 
-       write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",rid, "_v.",tid
-       fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
-       call decomp_2d_read_one(1,this%v,fname, this%gpC)
+        character(len=clen) :: tempname, fname
+        integer :: ierr, fid, io_status
 
-       write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",rid, "_w.",tid
-       fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
-       call decomp_2d_read_one(1,this%w,fname, this%gpE)
+        real(rkind) :: turbineRestartTime, turbineRestartPhase
+        logical :: canReadTurbineState
 
-       if (this%isStratified) then
-           write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",rid, "_T.",tid
-           fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
-           call decomp_2d_read_one(1,this%T,fname, this%gpC)
-       end if 
+        turbineRestartTime = zero
+        turbineRestartPhase = zero
 
-       ! read RESTART File if nrank == 0
-       if (nrank == 0) then
-           write(tempname,"(A7,A4,I2.2,A6,I6.6)") "RESTART", "_Run",rid, "_info.",tid
-           fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
-           fid = 10
-           open(unit=fid,file=trim(fname),status="old",action="read")
-           read (fid, "(100g15.5)", iostat=io_status)  this%tsim
-           if (this%useControl) then
-              read(fid,"(100g15.5)", iostat=io_status) this%restartPhi
-              if (io_status < 0) then
-                 ! end of file found, no second line input
-                 call message(0, "useControl is .TRUE., but no RESTARTPHI found in the RESTART file")
-                 call message(1, "using G_ALPHA from the input file for RESTARTPHI: G_ALPHA", this%g_alpha)
-                 this%restartPhi = this%g_alpha
-              end if
-           end if
-           close(fid)
-       end if 
-       call mpi_barrier(mpi_comm_world, ierr)
-       call mpi_bcast(this%tsim,1,mpirkind,0,mpi_comm_world,ierr)
-       call mpi_barrier(mpi_comm_world, ierr)
-       call message("================= RESTART FILE USED ======================")
-       call message(0, "Simulation Time at restart:", this%tsim)
-       call message("=================================== ======================")
+        write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",rid, "_u.",tid
+        fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
+        call decomp_2d_read_one(1,this%u,fname, this%gpC)
 
-   end subroutine
+        write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",rid, "_v.",tid
+        fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
+        call decomp_2d_read_one(1,this%v,fname, this%gpC)
+
+        write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",rid, "_w.",tid
+        fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
+        call decomp_2d_read_one(1,this%w,fname, this%gpE)
+
+        if (this%isStratified .or. this%initspinup) then
+            write(tempname,"(A7,A4,I2.2,A3,I6.6)") "RESTART", "_Run",rid, "_T.",tid
+            fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
+            call decomp_2d_read_one(1,this%T,fname, this%gpC)
+        endif
+
+        ! Initialize restart metadata
+        this%hasRestartTurbineTime = .false.
+        this%hasRestartTurbinePhase = .false.
+        this%restartTurbineTime = zero
+        this%restartTurbinePhase = zero
+
+        ! ========================================================
+        ! Read restart metadata on rank 0
+        ! ========================================================
+
+        if (nrank == 0) then
+
+            write(tempname,"(A7,A4,I2.2,A6,I6.6)") "RESTART", "_Run",rid, "_info.",tid
+            fname = this%InputDir(:len_trim(this%InputDir))//"/"//trim(tempname)
+
+            fid = 10
+            open(unit=fid, file=trim(fname), status="old", action="read")
+
+            ! Record 1: global simulation time
+            read(fid, *, iostat=io_status) this%tsim
+
+            if (io_status /= 0) then
+                call gracefulExit("Error reading simulation time from restart info file", 426)
+            endif
+
+            canReadTurbineState = .true.
+
+            ! Record 2: controller state, if applicable
+            if (this%useControl) then
+
+                read(fid, *, iostat=io_status) this%restartPhi
+
+                if (io_status < 0) then
+                    ! Older restart file without controller state
+                    canReadTurbineState = .false.
+
+                    call message(0, "No RESTARTPHI found; using G_ALPHA from input file", this%g_alpha)
+                    this%restartPhi = this%G_alpha
+
+                else if (io_status > 0) then
+                    call gracefulExit("Error reading RESTARTPHI from restart info file", 427)
+                endif
+
+            endif
+
+            ! ====================================================
+            ! Next records: dynamic turbine time and phase
+            ! Do NOT access WindTurbineArr here.
+            ! ====================================================
+
+            if (canReadTurbineState) then
+
+                ! Turbine time
+                read(fid, *, iostat=io_status) this%restartTurbineTime
+
+                if (io_status == 0) then
+
+                    this%hasRestartTurbineTime = .true.
+
+                    ! Turbine phase
+                    read(fid, *, iostat=io_status) this%restartTurbinePhase
+
+                    if (io_status == 0) then
+
+                        this%hasRestartTurbinePhase = .true.
+
+                    else if (io_status > 0) then
+
+                        call gracefulExit("Error reading turbine phase from restart file", 428)
+
+                    endif
+
+                else if (io_status > 0) then
+
+                    call gracefulExit("Error reading turbine time from restart file", 429)
+
+                endif
+
+            endif
+
+            ! Close metadata file
+            close(fid)
+
+        endif  ! End rank 0 metadata reading
+
+        ! ========================================================
+        ! Broadcast restart metadata to ALL ranks
+        ! ========================================================
+
+        call mpi_bcast(this%tsim, 1, mpirkind, 0, mpi_comm_world, ierr)
+
+        if (this%useControl) then
+            call mpi_bcast(this%restartPhi, 1, mpirkind, 0, mpi_comm_world, ierr)
+        endif
+
+        call mpi_bcast(this%hasRestartTurbineTime, 1, MPI_LOGICAL, 0, mpi_comm_world, ierr)
+        call mpi_bcast(this%hasRestartTurbinePhase, 1, MPI_LOGICAL, 0, mpi_comm_world, ierr)
+
+        call mpi_bcast(this%restartTurbineTime, 1, mpirkind, 0, mpi_comm_world, ierr)
+        call mpi_bcast(this%restartTurbinePhase, 1, mpirkind, 0, mpi_comm_world, ierr)
+
+        call mpi_barrier(mpi_comm_world, ierr)
+
+    end subroutine readRestartFile
 
    subroutine initialize_hdf5_io(this)
        class(igrid), intent(inout) :: this

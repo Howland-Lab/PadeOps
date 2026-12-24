@@ -301,6 +301,13 @@ module IncompressibleGrid
 
         integer :: buoyancyDirection 
 
+        ! Turbine restart information
+        real(rkind) :: restartTurbineTime = zero
+        real(rkind) :: restartTurbinePhase = zero
+
+        logical :: hasRestartTurbineTime = .false.
+        logical :: hasRestartTurbinePhase = .false.
+
         contains
             procedure          :: init
             procedure          :: destroy
@@ -373,6 +380,7 @@ module IncompressibleGrid
             procedure, private :: destroy_hdf5_io
             procedure          :: get_geostrophic_forcing
             procedure          :: instrumentForBudgets
+            procedure          :: pointBudgetArrays_TimeAvg
             procedure          :: instrumentForBudgets_timeAvg
             procedure          :: instrumentForBudgets_volAvg
             procedure          :: getMomentumTerms
@@ -436,6 +444,7 @@ contains
         character(len=clen) :: MeanFilesDir, powerDumpDir 
         logical :: WriteTurbineForce = .false., useforcedStratification = .false., useDynamicYaw = .FALSE., useDynamicTurbine = .FALSE. 
         integer :: buoyancyDirection = 3, yawUpdateInterval = 100000, dealiasType = 0
+        real(rkind) :: restartTime, restartPhase ! for restarting moving turbines
 
         real(rkind), dimension(:,:,:), allocatable, target :: tmpzE, tmpzC, tmpyE, tmpyC
         namelist /INPUT/ nx, ny, nz, tstop, dt, CFL, nsteps, inputdir, outputdir, prow, pcol, &
@@ -993,11 +1002,47 @@ contains
         end if 
        
         if (this%useWindTurbines) then
-           allocate(this%WindTurbineArr)
-           call this%WindTurbineArr%init(inputFile, this%gpC, this%gpE, this%spectC, this%spectE, this%cbuffyC, this%cbuffyE, this%cbuffzC, this%cbuffzE, this%mesh, this%dx, this%dy, this%dz)
-           allocate(this%inst_horz_avg_turb(8*this%WindTurbineArr%nTurbines))
-           this%inst_horz_avg_turb = zero
-       end if
+            allocate(this%WindTurbineArr)
+            call this%WindTurbineArr%init( &
+                inputFile, this%gpC, this%gpE, this%spectC, this%spectE, &
+                this%cbuffyC, this%cbuffyE, this%cbuffzC, this%cbuffzE, &
+                this%mesh, this%dx, this%dy, this%dz)
+
+            ! ========================================================
+            ! Restore dynamic turbine state after initialization
+            ! ========================================================
+            if (useRestartFile .and. this%WindTurbineArr%useDynamicTurbine) then
+                call message(0, "Restoring dynamic turbine restart state")
+                do idx = 1, size(this%WindTurbineArr%dynamicArray)
+                    ! Restore turbine time
+                    restartTime = this%tsim
+                    if (this%hasRestartTurbineTime) then
+                        restartTime = this%restartTurbineTime
+                    endif
+                    ! Restore turbine phase
+                    if (this%hasRestartTurbinePhase) then
+                        restartPhase = this%restartTurbinePhase
+                    else
+                        ! Backward compatibility: reconstruct phase from time
+                        ! Assumes zero initial phase and constant frequency.
+                        restartPhase = zero
+                        if (this%WindTurbineArr%dynamicArray(idx)%use_simple_periodic) then
+                            restartPhase = modulo( &
+                                this%WindTurbineArr%dynamicArray(idx)%surge_freq * &
+                                restartTime, one)
+                        endif
+                    endif
+
+                    call this%WindTurbineArr%dynamicArray(idx)%restore_restart_state(restartTime, restartPhase)
+                    call message(0, "Restored turbine time:", restartTime)
+                    call message(0, "Restored turbine phase:", restartPhase)
+                enddo
+            endif
+
+            allocate(this%inst_horz_avg_turb(8*this%WindTurbineArr%nTurbines))
+            this%inst_horz_avg_turb = zero
+        endif
+
        allocate(this%inst_horz_avg(5))
        this%inst_horz_avg = zero
 
@@ -1280,10 +1325,15 @@ contains
            end if 
        end if 
        
-       ! STEP 24: Compute pressure  
-       if ((this%storePressure) .or. (this%fastCalcPressure)) then
-           call this%ComputePressure()
-       end if 
+       ! STEP 24: Compute pressure 
+        if ((this%storePressure) .or. (this%fastCalcPressure)) then
+            if (useRestartFile .and. this%hasRestartTurbineTime) then
+                call this%ComputePressure(advanceMotion= &
+                    (this%restartTurbineTime <= this%tsim + 0.5_rkind*this%dt))
+            else
+                call this%ComputePressure()
+            endif
+        endif
 
        ! STEP 25: Schedule time dumps
        this%vizDump_Schedule = vizDump_Schedule

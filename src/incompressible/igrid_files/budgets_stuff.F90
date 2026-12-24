@@ -61,46 +61,33 @@ subroutine instrumentForBudgets(this, uc, vc, wc, usgs, vsgs, wsgs, uvisc, vvisc
 
 end subroutine
 
+subroutine pointBudgetArrays_TimeAvg(this, uc, vc, wc, usgs, vsgs, wsgs, px, py, pz, uturb, vturb, wturb, &
+                                     pxdns, pydns, pzdns, uvisc, vvisc, wvisc, ucor, vcor, wcor, wb)
+    class(igrid), intent(inout) :: this
+    complex(rkind), dimension(:,:,:), intent(in), target :: uc, vc, wc, usgs, vsgs, wsgs, px, py, pz, uturb, vturb, wturb
+    complex(rkind), dimension(:,:,:), intent(in), target :: pxdns, pydns, pzdns, uvisc, vvisc, wvisc, ucor, vcor, wcor, wb
+
+    this%ucon => uc;     this%vcon => vc;     this%wcon => wc
+    this%usgs => usgs;   this%vsgs => vsgs;   this%wsgs => wsgs
+    this%px => px;       this%py => py;       this%pz => pz
+    this%uvisc => uvisc; this%vvisc => vvisc; this%wvisc => wvisc
+    this%ucor => ucor;   this%vcor => vcor;   this%wcor => wcor
+    this%wb => wb
+    this%uturb => uturb; this%vturb => vturb; this%wturb => wturb
+    if (this%computeDNSPressure) then
+        this%pxdns => pxdns; this%pydns => pydns; this%pzdns => pzdns
+    else
+        this%pxdns => null(); this%pydns => null(); this%pzdns => null()
+    endif
+end subroutine
+
 subroutine instrumentForBudgets_TimeAvg(this, uc, vc, wc, usgs, vsgs, wsgs,  px, py, pz, uturb, vturb, wturb, pxdns, pydns, pzdns, uvisc, vvisc, wvisc, ucor, vcor, wcor, wb)  
     class(igrid), intent(inout) :: this
     complex(rkind), dimension(:,:,:), intent(in), target :: uc, vc, wc, usgs, vsgs, wsgs, px, py, pz, uturb, vturb, wturb
     complex(rkind), dimension(:,:,:), intent(in), target :: pxdns, pydns, pzdns, uvisc, vvisc, wvisc, ucor, vcor, wcor, wb
 
-    this%ucon => uc
-    this%vcon => vc
-    this%wcon => wc
-
-    this%usgs => usgs
-    this%vsgs => vsgs
-    this%wsgs => wsgs
-
-    this%px => px
-    this%py => py
-    this%pz => pz
-
-    this%uvisc => uvisc
-    this%vvisc => vvisc
-    this%wvisc => wvisc
-    
-    this%ucor => ucor
-    this%vcor => vcor
-    this%wcor => wcor
-    
-    this%wb => wb
-
-    if(this%computeDNSPressure) then
-        this%pxdns => pxdns
-        this%pydns => pydns
-        this%pzdns => pzdns
-    else
-        this%pxdns => null()
-        this%pydns => null()
-        this%pzdns => null()
-    endif
-
-    this%uturb => uturb 
-    this%vturb => vturb 
-    this%wturb => wturb 
+    call this%pointBudgetArrays_TimeAvg(uc, vc, wc, usgs, vsgs, wsgs, px, py, pz, uturb, vturb, wturb, &
+                                        pxdns, pydns, pzdns, uvisc, vvisc, wvisc, ucor, vcor, wcor, wb)
 
     this%HITforcing_x => null()
     this%HITforcing_y => null()

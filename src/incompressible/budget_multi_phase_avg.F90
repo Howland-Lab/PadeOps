@@ -36,7 +36,7 @@ module budgets_multi_phase_avg_mod
 contains
 
     subroutine init(this, inputfile, igrid_sim)
-        class(budgets_multi_phase_avg), intent(inout) :: this
+        class(budgets_multi_phase_avg), intent(inout), target :: this
         character(len=*), intent(in) :: inputfile 
         type(igrid), intent(inout), target :: igrid_sim
         ! values from namelist
@@ -112,7 +112,7 @@ contains
     end function phase_overlaps
 
     subroutine doBudgets(this, forceDump)
-        class(budgets_multi_phase_avg), intent(inout) :: this
+        class(budgets_multi_phase_avg), intent(inout), target :: this
         logical, intent(in), optional :: forceDump
         real(rkind) :: sim_curr_phase
         integer:: i

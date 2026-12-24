@@ -61,11 +61,12 @@ subroutine dealiasRealField_C(this, field)
     end if 
 end subroutine
 
-subroutine computePressure(this, ComputeRHSForBudget)
+subroutine computePressure(this, ComputeRHSForBudget, advanceMotion)
     class(igrid), intent(inout) :: this
     logical :: copyFringeRHS, copyDNSRHS, copyTurbineRHS
     logical, optional, intent(in) :: ComputeRHSForBudget
     logical :: splitRHS
+    logical, optional, intent(in) :: advanceMotion
 
     if (present(ComputeRHSForBudget)) then
         splitRHS = ComputeRHSForBudget
@@ -95,7 +96,7 @@ subroutine computePressure(this, ComputeRHSForBudget)
     if (splitRHS) then
         call this%populate_rhs_for_budgets(CopyForDNSpress=copyDNSRHS, CopyForFringePress=copyFringeRHS, copyForTurbinePress=copyTurbineRHS)
     else
-        call this%populate_rhs(CopyForDNSpress=copyDNSRHS, CopyForFringePress=copyFringeRHS, copyForTurbinePress=copyTurbineRHS)
+        call this%populate_rhs(CopyForDNSpress=copyDNSRHS, CopyForFringePress=copyFringeRHS, copyForTurbinePress=copyTurbineRHS, advanceMotion=advanceMotion)
     end if
 
     ! STEP 2: Compute pressure

@@ -16,14 +16,16 @@ module budgets_time_avg_mod
     ! default values for BUDGET_TIME_AVG namelist
     type :: time_budget_config
         private
+        character(len=clen), public :: restart_dir = "NULL"
+        logical, public :: restart_budgets = .false. 
+        integer, public :: restart_tid = 0, restart_rid = 0, restart_counter = 0
+
         logical :: do_budgets = .false.
         integer :: budgetType = 1
         character(len=clen) :: budgets_dir = "NULL"
-        character(len=clen) :: restart_dir = "NULL"
-        logical :: restart_budgets = .false. 
-        integer :: restart_tid = 0, restart_rid = 0, restart_counter = 0
         integer :: tidx_compute = 1000000, tidx_dump = 1000000, tidx_budget_start = -100
         real(rkind) :: time_budget_start = -1.0d0
+
     contains
         procedure :: update_budget_config_from_namelist
     end type time_budget_config
@@ -93,6 +95,11 @@ module budgets_time_avg_mod
 
    ! Buoyancy term
    ! 16. Z eqn - buoyancy 
+
+   ! Storage terms if phase budget
+   ! 17: X eqn - Local storage term, du/dt
+   ! 18: Y eqn - Local storage term, dv/dt
+   ! 19: Z eqn - Local storage term, dw/dt
 
 
    ! BUDGET_2 term indices: 
@@ -187,7 +194,7 @@ module budgets_time_avg_mod
         real(rkind), dimension(:,:,:), allocatable :: tke, tke_old, u_old, v_old, wC_old, dUdt, dVdt, dWdt
         integer :: counter
         character(len=clen) :: budgets_dir
-        character(len=clen), public :: file_suffix = "NULL" ! children types can add in terms to the budget file names
+        character(len=clen), public :: file_suffix ! children types can add in terms to the budget file names
 
         logical :: useWindTurbines, isStratified, useCoriolis
         real(rkind), allocatable, dimension(:) :: runningSum_sc, runningSum_sc_turb, runningSum_turb
@@ -199,6 +206,9 @@ module budgets_time_avg_mod
         logical :: do_budgets
         logical, public :: forceDump
         logical :: splitPressureDNS
+        ! used for storage term
+        logical :: have_previous_velocity
+        logical :: valid_storage
 
     contains
         procedure           :: init
@@ -207,9 +217,10 @@ module budgets_time_avg_mod
         procedure           :: DoBudgets
         procedure           :: DumpBudget
         procedure           :: updateForceDump
+        procedure           :: AssembleStorage ! used in budget 1 when phase!
 
         ! procedure, public :: get_run_id
-        ! procedure, public :: get_counter
+        procedure, public :: get_counter
         ! procedure, public :: get_budgets_dir
         
         procedure, private  :: updateBudget
@@ -218,6 +229,7 @@ module budgets_time_avg_mod
         procedure, private  :: restart_budget_4_field
         procedure, private  :: dump_budget_field  ! override-able
         procedure, private  :: dump_budget4_field
+        procedure, private :: dump_phase_restart_counter
         
         procedure, private  :: AssembleBudget0
         procedure, private  :: DumpBudget0 
@@ -297,32 +309,26 @@ contains
         this%time_budget_start = time_budget_start
     end subroutine update_budget_config_from_namelist
 
-    ! function get_run_id(this) result(val)
-    !     class(budgets_time_avg), intent(in) :: this
-    !     integer :: val
-    !     val = this%run_id
-    ! end function get_run_id
-
-    ! function get_counter(this) result(val)
-    !     class(budgets_time_avg), intent(in) :: this
-    !     integer :: val
-    !     val = this%counter
-    ! end function get_counter
-
-    ! function get_budgets_dir(this) result(val)
-    !     class(budgets_time_avg), intent(in) :: this
-    !     character(len=clen) :: val
-    !     val = this%budgets_dir
-    ! end function get_budgets_dir
-
-    subroutine init(this, inputfile, igrid_sim, cfg) 
-        class(budgets_time_avg), intent(inout) :: this
+    subroutine init(this, inputfile, igrid_sim, cfg, phase_mode, file_suffix, restart_counter_override)
+        class(budgets_time_avg), intent(inout), target :: this
         character(len=*), intent(in) :: inputfile 
         type(igrid), intent(inout), target :: igrid_sim
         type(time_budget_config), intent(in), optional :: cfg
+        logical, intent(in), optional :: phase_mode
+        character(len=*), intent(in), optional :: file_suffix
+        integer, intent(in), optional :: restart_counter_override
 
         ! Start with default config values
         type(time_budget_config) :: local_cfg
+        logical :: is_phase_mode
+
+        is_phase_mode = .false.
+        if (present(phase_mode)) is_phase_mode = phase_mode
+
+        this%file_suffix = "null"
+        if (present(file_suffix)) then
+            this%file_suffix = trim(file_suffix)
+        endif
 
         ! Replace with provided config - assumes already updated from namelist
         if (present(cfg)) then
@@ -331,24 +337,6 @@ contains
             local_cfg = time_budget_config()
             call update_budget_config_from_namelist(local_cfg, inputfile)
         end if
-        
-        ! character(len=clen) :: budgets_dir = "NULL"
-        ! character(len=clen) :: restart_dir = "NULL"
-        ! integer :: ioUnit, ierr,  budgetType = 1, restart_tid = 0, restart_rid = 0, restart_counter = 0
-        ! logical :: restart_budgets = .false. 
-        ! integer :: tidx_compute = 1000000, tidx_dump = 1000000, tidx_budget_start = -100
-        ! real(rkind) :: time_budget_start = -1.0d0
-        ! logical :: do_budgets = .false. 
-        ! namelist /BUDGET_TIME_AVG/ budgetType, budgets_dir, restart_budgets, restart_dir, restart_rid, restart_tid, restart_counter, tidx_dump, tidx_compute, do_budgets, tidx_budget_start, time_budget_start
-        
-        ! restart_dir = "NULL"
-
-        ! ! STEP 1: Read in inputs, link pointers and allocate budget vectors
-        ! ioUnit = 534
-        ! open(unit=ioUnit, file=trim(inputfile), form='FORMATTED', iostat=ierr)
-        ! read(unit=ioUnit, NML=BUDGET_TIME_AVG)
-        ! close(ioUnit)
-
 
         this%igrid_sim => igrid_sim 
         this%run_id = igrid_sim%runid
@@ -382,7 +370,14 @@ contains
             end if
             ! allocate budget 1
             if (this%budgetType > 0) then
-                allocate(this%budget_1(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3),16))
+                if (is_phase_mode) then
+                    ! allocate space for storage terms if needed
+                    allocate(this%budget_1(this%igrid_sim%gpC%xsz(1), this%igrid_sim%gpC%xsz(2), this%igrid_sim%gpC%xsz(3), 19))
+                    this%have_previous_velocity = .false.
+                    this%valid_storage = .false.
+                else
+                    allocate(this%budget_1(this%igrid_sim%gpC%xsz(1), this%igrid_sim%gpC%xsz(2), this%igrid_sim%gpC%xsz(3), 16))
+                end if
             end if
             ! allocate budget 2
             if (this%budgetType > 1) then
@@ -401,13 +396,13 @@ contains
                 allocate(this%budget_4_33(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3),10))
             end if
             ! allocate additional fields needed for budget 3 and above!
-            if (this%budgetType > 2) then
+            if ((is_phase_mode .and. this%budgetType > 0) .or. (this%budgetType > 2)) then
                 ! allocate(this%tke(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3)))
                 ! allocate(this%tke_old(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3)))
                                 
-                ! allocate(this%u_old(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3)))
-                ! allocate(this%v_old(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3)))
-                ! allocate(this%wC_old(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3)))
+                allocate(this%u_old(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3)))
+                allocate(this%v_old(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3)))
+                allocate(this%wC_old(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3)))
                 
                 allocate(this%dUdt(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3)))
                 allocate(this%dVdt(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3)))
@@ -427,8 +422,16 @@ contains
 
             if (local_cfg%restart_budgets) then
                call message(0, "budget_time_avg: Initializing budget restart")
-               this%counter = local_cfg%restart_counter
-               call this%RestartBudget(local_cfg%restart_dir, local_cfg%restart_rid, local_cfg%restart_tid, local_cfg%restart_counter)
+
+               ! Use phase-specific counter if supplied
+                if (present(restart_counter_override)) then
+                    this%counter = restart_counter_override
+                else
+                    this%counter = local_cfg%restart_counter
+                endif
+                call message(0, "budget_time_avg: Restart counter", real(this%counter,rkind))
+
+               call this%RestartBudget(local_cfg%restart_dir, local_cfg%restart_rid, local_cfg%restart_tid, this%counter)
                call message(1, "budget_time_avg: Budget restarts initialized")
             else
                 call this%resetBudget()
@@ -481,6 +484,11 @@ contains
         end if
     end subroutine init
 
+    integer function get_counter(this) result(counter)
+        class(budgets_time_avg), intent(in) :: this
+        counter = this%counter
+    end function get_counter
+
     subroutine updateForceDump(this, forceDump)
         class(budgets_time_avg), intent(inout) :: this
         logical, intent(in), optional :: forceDump
@@ -499,21 +507,14 @@ contains
 
 
     subroutine doBudgets(this, forceDump)
-        class(budgets_time_avg), intent(inout) :: this
+        class(budgets_time_avg), intent(inout), target :: this
         logical, intent(in), optional :: forceDump
 
         call this%updateForceDump(forceDump)
-        ! if(present(forceDump)) then
-        !     this%forceDump = forceDump
-        ! endif
-
-    !     if(this%igrid_sim%tsim > this%igrid_sim%tstop) then
-    !         this%forceDump = .TRUE.
-    !    endif
 
         if (this%do_budgets)  then
-            if( ( (this%tidx_budget_start>0) .and. (this%igrid_sim%step>this%tidx_budget_start) ) .or. &
-                ( (this%time_budget_start>0) .and. (this%igrid_sim%tsim>this%time_budget_start) ) ) then
+            if( ( (this%tidx_budget_start>=0) .and. (this%igrid_sim%step>this%tidx_budget_start) ) .or. &
+                ( (this%time_budget_start>=0) .and. (this%igrid_sim%tsim>this%time_budget_start) ) ) then
         
                 if (mod(this%igrid_sim%step,this%tidx_compute) .eq. 0) then
                     call this%updateBudget()
@@ -531,8 +532,14 @@ contains
 
     end subroutine 
 
+
     subroutine updateBudget(this)
-        class(budgets_time_avg), intent(inout) :: this
+        class(budgets_time_avg), intent(inout), target :: this
+
+        ! several budget objects share one igrid: point igrid's budget pointers at THIS object's arrays
+        call this%igrid_sim%pointBudgetArrays_TimeAvg(this%uc, this%vc, this%wc, this%usgs, this%vsgs, this%wsgs, &
+                & this%px, this%py, this%pz, this%uturb, this%vturb, this%wturb, this%pxdns, this%pydns, this%pzdns, &
+                & this%uvisc, this%vvisc, this%wvisc, this%ucor, this%vcor, this%wcor, this%wb)
    
         call this%igrid_sim%getMomentumTerms()  
 
@@ -601,6 +608,9 @@ contains
             call this%dumpbudget4_13()
             call this%dumpbudget4_23()
         end if 
+
+        ! Budget restart counter metadata (only written for phase budgets)
+        call this%dump_phase_restart_counter()
 
         ! Scalar and Turbine Stats
         call this%DumpScalarStats()
@@ -866,8 +876,67 @@ contains
             ! Geostrophic term, Y
             this%budget_1(:,:,:,14) = this%budget_1(:,:,:,14) + this%igrid_sim%rbuffxC(:,:,:,3)
         end if 
+
+        ! Storage terms: du/dt, dv/dt, dw/dt
+        if (size(this%budget_1, 4) >= 19) then
+            if (this%valid_storage) then
+                this%budget_1(:,:,:,17) = this%budget_1(:,:,:,17) + this%dUdt
+                this%budget_1(:,:,:,18) = this%budget_1(:,:,:,18) + this%dVdt
+                this%budget_1(:,:,:,19) = this%budget_1(:,:,:,19) + this%dWdt
+            end if
+        end if
         
     end subroutine
+
+    subroutine AssembleStorage(this)
+        class(budgets_time_avg), intent(inout) :: this
+        logical :: budget_started
+
+        ! These fields are only allocated when needed.
+        if (.not. allocated(this%u_old)) return
+
+        ! Match the budget-start logic in DoBudgets.
+        budget_started = &
+            ((this%tidx_budget_start > 0) .and. &
+            (this%igrid_sim%step > this%tidx_budget_start)) .or. &
+            ((this%time_budget_start > 0.0_rkind) .and. &
+            (this%igrid_sim%tsim > this%time_budget_start))
+
+        ! Before the budget starts, update history without accumulating.
+        if (.not. budget_started) then
+            this%u_old  = this%igrid_sim%u
+            this%v_old  = this%igrid_sim%v
+            this%wC_old = this%igrid_sim%wC
+
+            this%have_previous_velocity = .true.
+            this%valid_storage = .false.
+            return
+        end if
+
+        ! Handle cases where no previous velocity is available.
+        if (.not. this%have_previous_velocity) then
+            this%u_old  = this%igrid_sim%u
+            this%v_old  = this%igrid_sim%v
+            this%wC_old = this%igrid_sim%wC
+
+            this%have_previous_velocity = .true.
+            this%valid_storage = .false.
+            return
+        end if
+
+        ! Backward finite differences.
+        this%dUdt = (this%igrid_sim%u  - this%u_old)  / this%igrid_sim%dt
+        this%dVdt = (this%igrid_sim%v  - this%v_old)  / this%igrid_sim%dt
+        this%dWdt = (this%igrid_sim%wC - this%wC_old) / this%igrid_sim%dt
+
+        ! Update history for the next timestep.
+        this%u_old  = this%igrid_sim%u
+        this%v_old  = this%igrid_sim%v
+        this%wC_old = this%igrid_sim%wC
+
+        this%valid_storage = .true.
+
+    end subroutine AssembleStorage
 
     subroutine DumpBudget1(this)
         class(budgets_time_avg), intent(inout) :: this
@@ -2218,7 +2287,7 @@ subroutine DumpBudget4_23(this)
         use decomp_2d_io
         class(budgets_time_avg), intent(inout) :: this
 
-        character(len=clen) :: fname, tempname 
+        character(len=clen) :: fname, tempname, fileext
         integer :: ierr
 
         ! dump horizontal averages
@@ -2227,7 +2296,11 @@ subroutine DumpBudget4_23(this)
             call MPI_reduce(this%runningSum_sc_turb, this%runningSum_turb, 8*this%igrid_sim%WindTurbineArr%nTurbines, mpirkind, MPI_SUM, 0, MPI_COMM_WORLD, ierr)
         endif
         if (nrank == 0) then
-            write(tempname,"(A3,I2.2,A2,I6.6,A4)") "Run", this%run_id,"_t",this%igrid_sim%step,".sth"   ! time and horz averages of scalars
+            write(tempname,"(A3,I2.2,A2,I6.6,A4)") "Run", this%run_id,"_t",this%igrid_sim%step   ! time and horz averages of scalars
+            if ((this%file_suffix .ne. "null") .and. (this%file_suffix .ne. "NULL")) then
+                tempname = trim(tempname)//trim(this%file_suffix)
+            end if
+            write(fileext, "(A4)") ".sth"
             fname = this%budgets_Dir(:len_trim(this%budgets_Dir))//"/"//trim(tempname)
             open(unit=771,file=fname,status='unknown')
             if(this%useWindTurbines) then
@@ -2265,14 +2338,60 @@ subroutine DumpBudget4_23(this)
         class(budgets_time_avg), intent(inout) :: this
         real(rkind), dimension(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3)), intent(in) :: field
         integer, intent(in) :: fieldID, BudgetID, componentID
-        character(len=clen) :: fname, tempname 
+        character(len=clen) :: fname, tempname, fileext
 
-        write(tempname,"(A3,I2.2,A7,I1.1,A1,I2.2,A5,I2.2,A2,I6.6,A2,I6.6,A4)") "Run",this%run_id,"_budget",BudgetID,"_",componentID,"_term",fieldID,"_t",this%igrid_sim%step,"_n",this%counter,".s3D"
+        write(tempname,"(A3,I2.2,A7,I1.1,A1,I2.2,A5,I2.2,A2,I6.6,A2,I6.6,A4)") "Run",this%run_id,"_budget",BudgetID,"_",componentID,"_term",fieldID,"_t",this%igrid_sim%step,"_n",this%counter
+        if ((this%file_suffix .ne. "null") .and. (this%file_suffix .ne. "NULL")) then
+            tempname = trim(tempname)//trim(this%file_suffix)
+        end if
+        write(fileext, "(A4)") ".s3D"
+        tempname = trim(tempname)//trim(fileext)
         fname = this%budgets_Dir(:len_trim(this%budgets_Dir))//"/"//trim(tempname)
 
         call decomp_2d_write_one(1,field,fname, this%igrid_sim%gpC)
 
     end subroutine 
+
+    subroutine dump_phase_restart_counter(this)
+        class(budgets_time_avg), intent(in) :: this
+
+        character(len=2) :: run_str
+        character(len=6) :: time_str
+        character(len=clen) :: fname
+
+        integer :: rank, ierr, unit, ios
+
+        ! Only needed for phase budgets
+        if (trim(this%file_suffix) == "null" .or. &
+            trim(this%file_suffix) == "NULL") return
+
+        call MPI_Comm_rank(MPI_COMM_WORLD, rank, ierr)
+
+        if (rank == 0) then
+
+            write(run_str, "(I2.2)") this%run_id
+            write(time_str, "(I6.6)") this%igrid_sim%step
+
+            fname = trim(this%budgets_Dir)//"/Run"//trim(run_str)// &
+                    "_budget_counter_t"//trim(time_str)// &
+                    trim(this%file_suffix)//".dat"
+
+            open(newunit=unit, file=trim(fname), status="replace", &
+                action="write", iostat=ios)
+
+            if (ios /= 0) then
+                call GracefulExit("Failed to write phase restart counter: "//trim(fname), 610)
+            endif
+
+            write(unit, "(I12)") this%counter
+            close(unit)
+
+        endif
+
+        ! Ensure the metadata file has been written before continuing
+        call MPI_Barrier(MPI_COMM_WORLD, ierr)
+
+    end subroutine dump_phase_restart_counter
     
     subroutine restartBudget(this, dir, rid, tid, cid)
         class(budgets_time_avg), intent(inout) :: this
@@ -2280,6 +2399,9 @@ subroutine DumpBudget4_23(this)
         integer, intent(in) :: rid, cid, tid
         character(len=clen), intent(in) :: dir
         integer :: idx
+
+        ! Make sure the object's counter matches the counter used for the restart files
+        this%counter = cid
 
         buff => this%igrid_sim%rbuffxC(:,:,:,1)
 
@@ -2529,12 +2651,15 @@ subroutine DumpBudget4_23(this)
         class(budgets_time_avg), intent(inout) :: this
         real(rkind), dimension(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3)), intent(out) :: field
         integer, intent(in) :: runID, counterID, timeID, budgetID, fieldID
-        character(len=clen) :: fname, tempname
+        character(len=clen) :: fname, tempname, fileext
         character(len=clen), intent(in) :: dir
 
-        write(tempname,"(A3,I2.2,A7,I1.1,A5,I2.2,A2,I6.6,A2,I6.6,A4)") "Run",runID,"_budget",budgetID,"_term",fieldID,"_t",timeID,"_n",counterID,".s3D"
-        fname = dir(:len_trim(dir))//"/"//trim(tempname)
-
+        write(tempname,"(A3,I2.2,A7,I1.1,A5,I2.2,A2,I6.6,A2,I6.6)") "Run",runID,"_budget",budgetID,"_term",fieldID,"_t",timeID,"_n",counterID
+        if ((this%file_suffix .ne. "null") .and. (this%file_suffix .ne. "NULL")) then
+            tempname = trim(tempname)//trim(this%file_suffix)
+        end if
+        tempname = trim(tempname)//".s3D"
+        fname = trim(dir)//"/"//trim(tempname)
         call decomp_2d_read_one(1,field,fname, this%igrid_sim%gpC)           
     end subroutine 
 
@@ -2543,11 +2668,15 @@ subroutine DumpBudget4_23(this)
         class(budgets_time_avg), intent(inout) :: this
         real(rkind), dimension(this%igrid_sim%gpC%xsz(1),this%igrid_sim%gpC%xsz(2),this%igrid_sim%gpC%xsz(3)), intent(out) :: field
         integer, intent(in) :: runID, counterID, timeID, budgetID, fieldID, componentID
-        character(len=clen) :: fname, tempname
+        character(len=clen) :: fname, tempname, fileext
         character(len=clen), intent(in) :: dir
 
-        write(tempname,"(A3,I2.2,A7,I1.1,A1,I2.2,A5,I2.2,A2,I6.6,A2,I6.6,A4)") "Run",runID,"_budget",budgetID,"_", componentID,"_term",fieldID,"_t",timeID,"_n",counterID,".s3D"
-        fname = dir(:len_trim(dir))//"/"//trim(tempname)
+        write(tempname,"(A3,I2.2,A7,I1.1,A1,I2.2,A5,I2.2,A2,I6.6,A2,I6.6)") "Run",runID,"_budget",budgetID,"_", componentID,"_term",fieldID,"_t",timeID,"_n",counterID
+        if ((this%file_suffix .ne. "null") .and. (this%file_suffix .ne. "NULL")) then
+            tempname = trim(tempname)//trim(this%file_suffix)
+        end if
+        tempname = trim(tempname)//".s3D"
+        fname = trim(dir)//"/"//trim(tempname)
         call decomp_2d_read_one(1,field,fname, this%igrid_sim%gpC)           
     end subroutine 
 
